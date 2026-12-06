@@ -1,1 +1,5 @@
 HOST_KEY=replace-with-a-random-host-code
+
+# Optional Cloudflare Realtime TURN key and secret.
+# TURN_KEY_ID=
+# TURN_KEY_API_TOKEN=

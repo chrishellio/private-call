@@ -1,6 +1,8 @@
 const MAX_PARTICIPANTS = 4;
 const MAX_CONNECTIONS = 8;
 const MAX_MESSAGE_LENGTH = 32_000;
+const TURN_TTL_SECONDS = 3600;
+const TURN_REQUEST_INTERVAL = 15_000;
 
 export default {
   fetch(request, env) {
@@ -92,7 +94,8 @@ export class Room {
         const peers = this.participants().filter(peer => peer !== sender);
         attachment.approved = attachment.host = true;
         sender.serializeAttachment(attachment);
-        sender.send(JSON.stringify(wasApproved ? { type: "host" } : { type: "admitted", host: true }));
+        if (wasApproved) sender.send(JSON.stringify({ type: "host" }));
+        else this.admit(sender, true);
         if (!wasApproved) {
           for (const peer of peers) {
             sender.send(JSON.stringify({ type: "participant-joined", from: peer.deserializeAttachment().id }));
@@ -128,7 +131,7 @@ export class Room {
         }
         guest.approved = true;
         target.serializeAttachment(guest);
-        target.send(JSON.stringify({ type: "admitted", host: false }));
+        this.admit(target, false);
         for (const peer of this.participants()) {
           if (peer === target) continue;
           target.send(JSON.stringify({ type: "participant-joined", from: peer.deserializeAttachment().id }));
@@ -139,6 +142,7 @@ export class Room {
       return;
     }
     if (!attachment.approved) return;
+    if (message.type === "ice-config") return this.sendIceConfig(sender, attachment);
     if (message.type === "leave") {
       sender.close(1000, "Left call");
       return;
@@ -159,6 +163,39 @@ export class Room {
     const payload = JSON.stringify({ ...relay, from: attachment.id });
     for (const peer of this.participants()) {
       if (peer !== sender && (broadcast || peer.deserializeAttachment().id === message.to)) peer.send(payload);
+    }
+  }
+
+  admit(socket, host) {
+    const turn = Boolean(this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN);
+    socket.send(JSON.stringify({ type: "admitted", host, ...(turn ? { turn } : {}) }));
+  }
+
+  async sendIceConfig(socket, attachment) {
+    const { TURN_KEY_ID, TURN_KEY_API_TOKEN } = this.env;
+    if (!TURN_KEY_ID || !TURN_KEY_API_TOKEN) return;
+    const now = Date.now();
+    if (now - (attachment.turnRequestedAt ?? 0) < TURN_REQUEST_INTERVAL) return;
+    socket.serializeAttachment({ ...attachment, turnRequestedAt: now });
+
+    let iceServers = [];
+    try {
+      const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(TURN_KEY_ID)}/credentials/generate-ice-servers`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl: TURN_TTL_SECONDS }),
+        signal: AbortSignal.timeout(3000),
+      });
+      if (response.ok) {
+        const payload = await response.json();
+        if (Array.isArray(payload.iceServers)) iceServers = payload.iceServers;
+      }
+    } catch {
+      // The client can still attempt a direct connection.
+    }
+    if (socket.readyState === 1) {
+      socket.send(JSON.stringify({ type: "ice-config", iceServers, ttl: TURN_TTL_SECONDS }));
     }
   }
 

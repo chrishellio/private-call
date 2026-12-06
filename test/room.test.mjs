@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import worker, { Room } from "../worker.mjs";
 
-function createRoom(hostKey = "test-host-code") {
+function createRoom(hostKey = "test-host-code", env = {}) {
   const sockets = [];
-  const room = new Room({ getWebSockets: () => sockets, acceptWebSocket: socket => sockets.push(socket) }, { HOST_KEY: hostKey });
+  const room = new Room({ getWebSockets: () => sockets, acceptWebSocket: socket => sockets.push(socket) }, { HOST_KEY: hostKey, ...env });
   function connect(id, attach = true) {
     let attachment = id ? { id, approved: false, host: false, name: "Guest" } : undefined;
     const socket = {
@@ -18,7 +18,7 @@ function createRoom(hostKey = "test-host-code") {
         this.readyState = 3;
         room.webSocketClose(this);
       },
-      receive(message) { room.webSocketMessage(this, JSON.stringify(message)); },
+      receive(message) { return room.webSocketMessage(this, JSON.stringify(message)); },
     };
     if (attach) sockets.push(socket);
     return socket;
@@ -214,4 +214,62 @@ test("relays profile, ICE and restart messages and clears playback on host depar
   guest.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
   guest.receive({ type: "hello", name: "New host", hostKey: "test-host-code" });
   assert.deepEqual(guest.messages.at(-1), { type: "host" });
+});
+
+test("issues short-lived TURN credentials only to admitted sockets and throttles duplicates", async t => {
+  const { connect } = createRoom("test-host-code", { TURN_KEY_ID: "relay-key", TURN_KEY_API_TOKEN: "server-only" });
+  const iceServers = [{ urls: "turns:turn.example:443?transport=tcp", username: "temporary", credential: "short-lived" }];
+  const fetchTurn = t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(url, "https://rtc.live.cloudflare.com/v1/turn/keys/relay-key/credentials/generate-ice-servers");
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.Authorization, "Bearer server-only");
+    assert.deepEqual(JSON.parse(request.body), { ttl: 3600 });
+    return Response.json({ iceServers });
+  });
+  const host = connect("host");
+  const guest = connect("guest");
+  guest.receive({ type: "hello", name: "Guest" });
+  await guest.receive({ type: "ice-config" });
+  assert.equal(fetchTurn.mock.callCount(), 0);
+
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  assert.deepEqual(host.messages[0], { type: "admitted", host: true, turn: true });
+  host.receive({ type: "admit", to: "guest" });
+  assert.deepEqual(guest.messages[0], { type: "admitted", host: false, turn: true });
+  await Promise.all([guest.receive({ type: "ice-config" }), guest.receive({ type: "ice-config" })]);
+  assert.equal(fetchTurn.mock.callCount(), 1);
+  assert.deepEqual(guest.messages.at(-1), { type: "ice-config", iceServers, ttl: 3600 });
+  assert.equal(host.messages.some(message => message.type === "ice-config"), false);
+  assert.doesNotMatch(JSON.stringify(guest.messages), /server-only/);
+});
+
+test("falls back to direct ICE when TURN is disabled, broken or unavailable", async t => {
+  const disabled = createRoom().connect("host");
+  disabled.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  await disabled.receive({ type: "ice-config" });
+  assert.equal(disabled.messages.length, 1);
+
+  const { connect } = createRoom("test-host-code", { TURN_KEY_ID: "relay-key", TURN_KEY_API_TOKEN: "test" });
+  const host = connect("host");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  const fetchTurn = t.mock.method(globalThis, "fetch", async () => {});
+  for (const response of [new Response(null, { status: 503 }), Response.json({ iceServers: null }), new Error("offline")]) {
+    const guest = connect(crypto.randomUUID());
+    const id = guest.deserializeAttachment().id;
+    guest.receive({ type: "hello", name: "Guest" });
+    host.receive({ type: "admit", to: id });
+    fetchTurn.mock.mockImplementation(async () => {
+      if (response instanceof Error) throw response;
+      return response;
+    });
+    await guest.receive({ type: "ice-config" });
+    assert.deepEqual(guest.messages.at(-1), { type: "ice-config", iceServers: [], ttl: 3600 });
+    guest.close(1000);
+  }
+  fetchTurn.mock.mockImplementation(async () => {
+    host.close(1000);
+    return Response.json({ iceServers: [] });
+  });
+  await host.receive({ type: "ice-config" });
+  assert.equal(host.messages.some(message => message.type === "ice-config"), false);
 });

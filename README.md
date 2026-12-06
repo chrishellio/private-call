@@ -32,9 +32,9 @@ Select **Preview devices** to check camera, microphone level, and speaker output
 | Room Durable Object | Verifies the host code, enforces admission and room limits, relays peer signaling and chat, and broadcasts shared playback state. |
 | YouTube iframe | Plays the video independently on each device. The room synchronizes play, pause, and seek. |
 
-Room links contain a random 192-bit identifier in the URL fragment. The client sends the identifier when opening its signaling socket. The Worker carries signaling and chat, while browsers exchange audio and video directly over WebRTC. The room keeps participant and playback state in WebSocket attachments. The app has no call recording or persistent chat history. Connection diagnostics are kept locally in the browser and can be downloaded from the lobby.
+Room links contain a random 192-bit identifier in the URL fragment. The client sends the identifier when opening its signaling socket. The Worker carries signaling and chat. Browsers exchange audio and video over WebRTC, directly when possible or through a TURN relay when configured and needed. The room keeps participant and playback state in WebSocket attachments. The app has no call recording or persistent chat history. Connection diagnostics are kept locally in the browser and can be downloaded from the lobby.
 
-The room is capped at four participants because each browser sends a copy of its media to every other peer. The default 1080p profile is intended for lower latency, and 4K is available when supported by the device and connection. ICE uses STUN. Connections that need a TURN relay may fail. Shared playback depends on YouTube allowing embedding and on the browser's autoplay policy.
+The room is capped at four participants because each browser sends a copy of its media to every other peer. The default 1080p profile is intended for lower latency, and 4K is available when supported by the device and connection. Configure TURN on deployments that need to support calls across restrictive networks. Shared playback depends on YouTube allowing embedding and on the browser's autoplay policy.
 
 ## Test locally
 
@@ -54,3 +54,18 @@ Run `npm run test:coverage` for the combined V8 coverage report without the buil
 ## Deploy
 
 For a live instance, sign in with `npx wrangler login`, select your Cloudflare account if prompted, configure the secret with `npx wrangler secret put HOST_KEY`, and run `npm run deploy`. Use a separate, randomly generated code for the deployed instance.
+
+
+### Enable TURN fallback
+
+Create a TURN key under **Realtime → TURN Server** in the Cloudflare dashboard. Use the key ID and the secret shown at creation. Store both on the Worker and deploy:
+
+```sh
+npx wrangler secret put TURN_KEY_ID
+npx wrangler secret put TURN_KEY_API_TOKEN
+npm run deploy
+```
+
+For local testing with a real relay, set those same values in `.dev.vars`. The app uses direct WebRTC and STUN when TURN is unconfigured or credential retrieval fails.
+
+The Worker issues one-hour Cloudflare TURN credentials only to admitted sockets and sends them back on that socket. The browser requests fresh credentials before a new negotiation or ICE restart when the current ones are nearing expiration. WebRTC can still pick a direct connection when available. [Cloudflare TURN setup](https://developers.cloudflare.com/realtime/turn/generate-credentials/)

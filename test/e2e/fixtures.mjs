@@ -29,6 +29,11 @@ export const test = base.extend({
               super({ ...config, iceServers: [] });
               window.testPeers.push(this);
             }
+
+            setConfiguration(config) {
+              this.requestedIceServers = config.iceServers;
+              super.setConfiguration({ ...config, iceServers: [] });
+            }
           };
         });
       }

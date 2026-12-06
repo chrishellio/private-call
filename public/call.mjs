@@ -2,6 +2,7 @@ import { createDiagnostics } from "./diagnostics.mjs";
 import { createWatch } from "./watch.mjs";
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
+const defaultIceServers = [{ urls: "stun:stun.l.google.com:19302" }];
 const roomPattern = /^[a-f0-9]{48}$/;
 const hostStorageKey = "private-call-host-key";
 const diagnostic = createDiagnostics(ui["download-diagnostics"]);
@@ -467,6 +468,7 @@ function end(session, status) {
   delete videoStage.dataset.peer;
   delete videoStage.dataset.count;
   clearTimeout(session.timeout);
+  session.finishIceRequest?.();
   clearInterval(session.stats);
   if (session.admitted) send(session, { type: "leave" });
   session.socket?.close();
@@ -550,6 +552,27 @@ function removeParticipant(session, id) {
   }
 }
 
+function relayConfig(session) {
+  if (!session.turn || Date.now() < (session.iceRefreshAt ?? 0)) return;
+  if (session.iceRequest) return session.iceRequest;
+
+  session.iceRequest = new Promise(resolve => {
+    const finish = message => {
+      clearTimeout(timeout);
+      session.finishIceRequest = undefined;
+      const servers = message?.iceServers;
+      if (servers?.length) session.iceServers = servers;
+      // Renew before expiration. Back off briefly when the relay service is unavailable.
+      session.iceRefreshAt = Date.now() + (servers?.length ? (message.ttl - 30) * 1000 : 15_000);
+      resolve();
+    };
+    const timeout = setTimeout(finish, 4000);
+    session.finishIceRequest = finish;
+    if (!send(session, { type: "ice-config" })) finish();
+  }).finally(() => { session.iceRequest = undefined; });
+  return session.iceRequest;
+}
+
 function processSignal(link, message) {
   link.pending = link.pending.then(() => {
     if (call === link.session && link.session.links.get(link.id) === link) return signal(link, message);
@@ -590,7 +613,7 @@ function addParticipant(session, id, offerer) {
     avatar: nodes["friend-initials"], muted: nodes["friend-muted"], incoming: nodes.incoming,
     remove: nodes["remove-participant"],
     pending: Promise.resolve(), candidates: [], senders: {},
-    peer: new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] }),
+    peer: new RTCPeerConnection({ iceServers: defaultIceServers }),
   };
   link.label.textContent = "Guest";
   link.avatar.textContent = "G";
@@ -679,7 +702,19 @@ async function replaceOutgoingTrack(session, kind, previous, replacement) {
 }
 
 async function signal(link, message) {
-  const { peer } = link;
+  const { peer, session } = link;
+  if (session.turn && (message.type === "offer-now" || message.type === "restart-request" || message.description?.type === "offer")) {
+    await relayConfig(session);
+    if (call !== session || session.links.get(link.id) !== link) return;
+    if (session.iceServers && session.iceServers !== link.iceServers) {
+      try {
+        peer.setConfiguration({ ...peer.getConfiguration(), iceServers: session.iceServers });
+        link.iceServers = session.iceServers;
+      } catch {
+        diagnostic("turn-config-rejected");
+      }
+    }
+  }
   const reply = payload => send(link.session, { ...payload, to: link.id });
   if (message.type === "offer-now" || message.type === "restart-request") {
     const restart = message.type === "restart-request";
@@ -1025,6 +1060,7 @@ ui["join-form"].onsubmit = async event => {
       const message = JSON.parse(event.data);
       if (message.type === "admitted") {
         session.admitted = true;
+        session.turn = message.turn === true;
         ui.invite.hidden = false;
         ui["watch-open"].hidden = false;
         session.host = message.host === true;
@@ -1036,6 +1072,10 @@ ui["join-form"].onsubmit = async event => {
         }
         updateGallery(session);
         publishProfile(session);
+        return;
+      }
+      if (message.type === "ice-config") {
+        session.finishIceRequest?.(message);
         return;
       }
       if (message.type === "watch-state") {
