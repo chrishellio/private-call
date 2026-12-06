@@ -9,7 +9,7 @@
     "build": "wrangler deploy --dry-run --outdir dist"
   },
   "devDependencies": {
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.171.0"
   },
   "description": "Invite-only WebRTC calls with synchronized YouTube playback.",
   "engines": {
