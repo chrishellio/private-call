@@ -9,3 +9,6 @@ coverage/
 !.dev.vars.example
 .host-key
 /public/mediapipe/
+
+playwright-report/
+test-results/

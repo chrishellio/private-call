@@ -5,10 +5,13 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "check": "node --check worker.mjs && node --check public/call.mjs && node --check public/watch.mjs && node --check public/diagnostics.mjs",
-    "test": "node --test",
-    "build": "wrangler deploy --dry-run --outdir dist"
+    "test": "node --test test/*.test.mjs",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "test:e2e": "playwright test",
+    "verify": "npm run check && npm test && npm run test:e2e && npm run build"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "wrangler": "^4.171.0"
   },
   "description": "Invite-only WebRTC calls with synchronized YouTube playback.",
