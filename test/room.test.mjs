@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import worker, { Room } from "../worker.mjs";
+
+function createRoom() {
+  const sockets = [];
+  const room = new Room({ getWebSockets: () => sockets }, { HOST_KEY: "test-host-code" });
+  function connect(id) {
+    let attachment = { id, approved: false, host: false, name: "Guest" };
+    const socket = {
+      readyState: 1,
+      messages: [],
+      deserializeAttachment: () => structuredClone(attachment),
+      serializeAttachment: value => { attachment = structuredClone(value); },
+      send(raw) { this.messages.push(JSON.parse(raw)); },
+      close(code) {
+        this.code = code;
+        this.readyState = 3;
+        room.webSocketClose(this);
+      },
+      receive(message) { room.webSocketMessage(this, JSON.stringify(message)); },
+    };
+    sockets.push(socket);
+    return socket;
+  }
+  return { connect };
+}
+
+test("only same-origin WebSocket requests for valid rooms reach the binding", async () => {
+  const url = "https://call.example/signal?room=" + "a".repeat(48);
+  const headers = { Origin: "https://call.example", Upgrade: "websocket" };
+  const env = {
+    ROOMS: {
+      idFromName: name => name,
+      get: name => ({ fetch: () => new Response(name) }),
+    },
+  };
+  assert.equal(worker.fetch(new Request(url), env).status, 403);
+  assert.equal(worker.fetch(new Request(url, { headers: { ...headers, Origin: "https://other.example" } }), env).status, 403);
+  assert.equal(worker.fetch(new Request(url + "x", { headers }), env).status, 404);
+  assert.equal(await worker.fetch(new Request(url, { headers }), env).text(), "a".repeat(48));
+});
+
+test("hosts authenticate, admit guests, and remove participants", () => {
+  const { connect } = createRoom();
+  const invalid = connect("invalid");
+  invalid.receive({ type: "hello", name: "Invalid", hostKey: "wrong" });
+  assert.equal(invalid.code, 4006);
+
+  const host = connect("host");
+  const guest = connect("guest");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  assert.deepEqual(host.messages[0], { type: "admitted", host: true });
+  guest.receive({ type: "hello", name: "Guest" });
+  assert.deepEqual(host.messages.at(-1), { type: "join-request", from: "guest", name: "Guest" });
+  guest.receive({ type: "admit", to: "guest" });
+  guest.receive({ type: "chat", message: "Still in the lobby" });
+  assert.equal(guest.messages.length, 0);
+  assert.equal(host.messages.at(-1).type, "join-request");
+
+  host.receive({ type: "admit", to: "guest" });
+  assert.deepEqual(guest.messages[0], { type: "admitted", host: false });
+  assert.deepEqual(host.messages.at(-1), { type: "participant-joined", from: "guest", offerer: true });
+  host.receive({ type: "remove", to: "guest" });
+  assert.equal(guest.code, 4004);
+  assert.deepEqual(host.messages.at(-1), { type: "participant-left", from: "guest" });
+});
+
+test("relays admit only recognized payloads and assign the sender on the server", () => {
+  const { connect } = createRoom();
+  const host = connect("host");
+  const guest = connect("guest");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  guest.receive({ type: "hello", name: "Guest" });
+  host.receive({ type: "admit", to: "guest" });
+  host.messages.length = 0;
+  guest.receive({ type: "unrecognized", to: "host", description: { type: "offer", sdp: "test" } });
+  assert.deepEqual(host.messages, []);
+
+  guest.receive({ type: "chat", from: "someone-else", message: " hi " });
+  assert.deepEqual(host.messages[0], { type: "chat", from: "guest", message: "hi" });
+  guest.receive({ to: "host", description: { type: "offer", sdp: "test" } });
+  assert.deepEqual(host.messages[1], { from: "guest", description: { type: "offer", sdp: "test" } });
+});
+
+test("shared playback reaches late arrivals and honors playback transitions", () => {
+  const { connect } = createRoom();
+  const host = connect("host");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  host.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
+  const watch = host.messages.at(-1).watch;
+  assert.equal(watch.playing, false);
+  assert.equal(watch.position, 0);
+
+  const guest = connect("guest");
+  guest.receive({ type: "hello", name: "Viewer" });
+  host.receive({ type: "admit", to: "guest" });
+  assert.deepEqual(guest.messages.at(-1).watch, watch);
+  guest.receive({ type: "watch-command", action: "seek", id: watch.id, position: 15 });
+  assert.equal(host.messages.at(-1).watch.position, 15);
+  assert.equal(host.messages.at(-1).seekBy, "Viewer");
+  host.receive({ type: "watch-command", action: "play", id: watch.id });
+  assert.equal(guest.messages.at(-1).watch.playing, true);
+  guest.receive({ type: "watch-sync", requestId: 7 });
+  assert.equal(guest.messages.at(-1).requestId, 7);
+  host.receive({ type: "watch-command", action: "stop", id: watch.id });
+  assert.equal(guest.messages.at(-1).watch, null);
+});

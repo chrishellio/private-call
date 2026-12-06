@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+dist/
+coverage/
+.DS_Store
+
+.dev.vars*
+.env*
+!.dev.vars.example
+.host-key
+/public/mediapipe/

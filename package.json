@@ -1,0 +1,18 @@
+{
+  "name": "private-video-call",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "node --check worker.mjs && node --check public/call.mjs && node --check public/watch.mjs && node --check public/diagnostics.mjs",
+    "test": "node --test",
+    "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "description": "Invite-only WebRTC calls with synchronized YouTube playback.",
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

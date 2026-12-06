@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Private Call · Invite-only video rooms</title>
+  <meta name="description" content="Start a private video room for up to four people, chat, and watch YouTube together.">
+  <meta name="theme-color" content="#111720">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/call.mjs"></script>
+</head>
+
+<body>
+  <main class="call-app">
+    <header class="topbar">
+      <div class="channel">
+        <span class="channel-icon" aria-hidden="true"><i class="icon icon-camera"></i></span>
+        <div>
+          <h1>Private Call</h1>
+          <p id="status" role="status"></p>
+        </div>
+      </div>
+      <div id="invite" hidden><button id="copy" class="button-secondary" disabled>Copy guest link</button><span
+          id="copy-status" role="status"></span></div>
+    </header>
+
+    <div class="workspace">
+      <section id="video-stage" class="videos" aria-label="Call videos">
+        <form id="join-form" aria-labelledby="lobby-heading">
+          <div class="lobby-intro">
+            <h2 id="lobby-heading">Start a private call</h2>
+            <p id="lobby-description">Create an invite link for up to three guests. You decide who joins.</p>
+          </div>
+          <label class="name-field" for="display-name">Display name</label>
+          <input id="display-name" maxlength="40" autocomplete="nickname" placeholder="Your name" required>
+          <button id="join" type="submit" class="button-primary">Start call</button>
+          <button id="download-diagnostics" type="button" class="host-link" hidden>Download connection
+            diagnostics</button>
+          <div class="host-access">
+            <button id="host-toggle" type="button" class="host-link" aria-controls="host-entry"
+              aria-expanded="false">Host sign-in</button>
+            <div id="host-entry" hidden>
+              <label for="host-code">Host code</label>
+              <input id="host-code" type="password" autocomplete="off" spellcheck="false"
+                placeholder="Enter your private code">
+              <label class="host-remember"><input id="host-remember" type="checkbox"> Remember on this browser</label>
+              <button id="host-forget" type="button" class="host-link" hidden>Forget saved code</button>
+              <p id="host-message" role="status"></p>
+            </div>
+          </div>
+        </form>
+        <button id="fullscreen" class="button-secondary fullscreen-icon" aria-label="Enter fullscreen"
+          title="Enter fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" />
+          </svg></button>
+        <button id="exit-fullscreen" class="button-secondary fullscreen-icon" aria-label="Exit fullscreen"
+          title="Exit fullscreen"><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5" />
+          </svg></button>
+        <button id="toggle-chat" class="button-secondary" aria-label="Chat" title="Chat" aria-controls="chat"
+          aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 4h16v12H9l-5 4z" />
+          </svg>
+          <span id="chat-unread" aria-live="polite" hidden></span>
+        </button>
+        <section id="watch-panel" aria-label="Watch YouTube together" hidden>
+          <div id="watch-player"></div>
+          <button id="watch-surface" type="button" aria-label="Play video for everyone"
+            title="Play video for everyone"></button>
+          <div class="watch-controls">
+            <div class="watch-timeline">
+              <span id="watch-elapsed">0:00</span>
+              <input id="watch-seek" type="range" min="0" max="1" value="0" step="1" aria-label="Seek for everyone"
+                disabled>
+              <span id="watch-duration">0:00</span>
+            </div>
+            <p id="watch-quality-help" hidden>Choose ⚙ in the YouTube player, then select Quality.</p>
+            <div class="watch-actions">
+              <button id="watch-play" type="button" class="button-primary watch-play-icon"
+                aria-label="Play video for everyone" title="Play video for everyone" disabled><svg viewBox="0 0 24 24"
+                  aria-hidden="true">
+                  <path class="watch-icon-play" d="m8 5 11 7-11 7z" />
+                  <path class="watch-icon-pause" d="M7 5h4v14H7zm6 0h4v14h-4z" />
+                </svg></button>
+              <label class="watch-volume">YouTube volume <input id="watch-volume" type="range" min="0" max="100"
+                  value="100" step="1"></label>
+              <button id="watch-quality" type="button" class="button-secondary" aria-pressed="false">Quality</button>
+              <button id="watch-stop" type="button" class="button-secondary">Stop watching</button>
+            </div>
+            <p id="watch-seek-notice" role="status"></p>
+          </div>
+          <p id="watch-status" role="status"></p>
+          <p id="watch-sync-status" role="status">Synchronizing…</p>
+        </section>
+        <div class="video-tiles">
+          <figure id="remote-panel" class="participant" hidden>
+            <div class="video-frame">
+              <video id="remote" autoplay playsinline></video>
+              <div class="video-placeholder" aria-hidden="true"><span id="friend-initials"
+                  class="avatar avatar-friend">F</span></div>
+            </div>
+            <figcaption>
+              <div class="participant-name"><span id="friend-name">Friend</span><span id="friend-muted"
+                  class="muted-indicator" role="img" aria-label="Microphone muted" title="Microphone muted" hidden><svg
+                    viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      d="m3 3 18 18M9 9v2a3 3 0 0 0 5 2m1-3V5a3 3 0 0 0-5-2M5 11a7 7 0 0 0 12 5m2-5c0 1-.2 2-.6 3M12 18v4m-4 0h8" />
+                  </svg></span><span id="incoming" class="video-stats"></span></div>
+              <button type="button" class="watch-tile-toggle" aria-label="Minimize camera tile"
+                title="Minimize camera tile" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M5 10h10" />
+                  <path d="M10 5v10" />
+                </svg></button>
+              <button id="remove-participant" class="button-danger remove-participant" hidden>Remove</button>
+            </figcaption>
+            <button type="button" class="watch-tile-resize" aria-label="Resize camera tile"
+              title="Drag to resize camera tile"><svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 19 19 8M14 19l5-5" />
+              </svg></button>
+          </figure>
+          <figure class="participant participant-local">
+            <div class="video-frame">
+              <video id="local" autoplay muted playsinline></video>
+              <div class="video-placeholder" aria-hidden="true"><span id="local-initials"
+                  class="avatar avatar-you">Y</span><span class="preview-placeholder">Camera preview is off</span></div>
+            </div>
+            <figcaption>
+              <div class="participant-name">
+                <span id="local-name">You</span><span id="local-muted" class="muted-indicator" role="img"
+                  aria-label="Microphone muted" title="Microphone muted" hidden><svg viewBox="0 0 24 24"
+                    aria-hidden="true">
+                    <path
+                      d="m3 3 18 18M9 9v2a3 3 0 0 0 5 2m1-3V5a3 3 0 0 0-5-2M5 11a7 7 0 0 0 12 5m2-5c0 1-.2 2-.6 3M12 18v4m-4 0h8" />
+                  </svg></span><span id="capture-size" class="video-stats"></span><span id="outgoing"
+                  class="video-stats"></span>
+              </div>
+              <button type="button" class="watch-tile-toggle" aria-label="Minimize camera tile"
+                title="Minimize camera tile" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M5 10h10" />
+                  <path d="M10 5v10" />
+                </svg></button>
+            </figcaption>
+            <button type="button" class="watch-tile-resize" aria-label="Resize camera tile"
+              title="Drag to resize camera tile"><svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 19 19 8M14 19l5-5" />
+              </svg></button>
+          </figure>
+        </div>
+        <div id="join-requests" class="join-requests" role="region" aria-label="Join requests" hidden></div>
+        <footer class="call-bar" aria-label="Call controls">
+          <p id="notice" role="status"></p>
+          <div class="call-dock">
+            <button id="watch-open" type="button" class="button-secondary" hidden>Watch YouTube</button>
+            <div class="media-controls" aria-label="Audio and video controls">
+              <div id="mic-control" class="split-control" hidden>
+                <button id="mute" class="button-secondary" disabled>Mute</button>
+                <button class="button-secondary split-arrow" popovertarget="audio-settings"
+                  aria-label="Choose microphone" title="Choose microphone">▾</button>
+                <div id="audio-settings" class="device-popover" popover aria-label="Microphone settings"></div>
+              </div>
+              <div id="device-dock" class="split-control" hidden>
+                <button id="speaker-mute" type="button" class="button-secondary device-icon"
+                  aria-label="Mute incoming sound" title="Mute incoming sound" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 9h4l5-4v14l-5-4H3z" />
+                    <path class="speaker-waves" d="M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14" />
+                    <path class="speaker-muted-mark" d="m16 9 5 6m0-6-5 6" />
+                  </svg>
+                </button>
+                <button type="button" class="button-secondary split-arrow" popovertarget="speaker-settings"
+                  aria-label="Choose speaker" title="Choose speaker">▾</button>
+                <div id="speaker-settings" class="device-popover" popover aria-label="Speaker settings"></div>
+              </div>
+              <div id="camera-control" class="split-control" hidden>
+                <button id="camera" class="button-secondary" disabled>Camera off</button>
+                <button class="button-secondary split-arrow" popovertarget="video-settings" aria-label="Choose camera"
+                  title="Choose camera">▾</button>
+                <div id="video-settings" class="device-popover" popover aria-label="Camera settings"></div>
+              </div>
+            </div>
+            <button id="leave" class="button-danger" disabled hidden>Hang up</button>
+          </div>
+        </footer>
+      </section>
+
+      <aside class="device-panel" aria-label="Call settings and chat">
+        <h2 id="devices-heading">Devices</h2>
+        <div class="device-fields">
+          <label>Camera <select id="video" disabled>
+              <option value="">System default</option>
+            </select></label>
+          <label>Microphone <select id="audio" disabled>
+              <option value="">System default</option>
+            </select></label>
+          <label>Speaker <select id="speaker" disabled>
+              <option value="">System default</option>
+            </select></label>
+          <label>Outgoing video
+            <select id="quality">
+              <option value="4k">4K preferred</option>
+              <option value="low" selected>1080p · Low latency</option>
+            </select>
+          </label>
+        </div>
+        <button id="setup" class="button-secondary">Preview devices</button>
+        <div id="preview-checks" hidden>
+          <div class="mic-check">
+            <span id="mic-label">Microphone level</span><span id="mic-reading" aria-hidden="true">0%</span>
+            <div id="mic-level" role="meter" aria-labelledby="mic-label" aria-valuemin="0" aria-valuemax="100"
+              aria-valuenow="0">
+              <span id="mic-fill"></span>
+            </div>
+          </div>
+          <button id="test-speaker" class="button-secondary">Test speakers</button>
+          <audio id="speaker-tone" src="/speaker-test.wav" preload="none"></audio>
+        </div>
+        <section class="chat" aria-labelledby="chat-heading" hidden id="chat">
+          <div id="chat-resize" role="separator" tabindex="0" aria-label="Resize chat" aria-controls="chat-log"
+            aria-orientation="vertical"></div>
+          <header class="chat-header">
+            <h2 id="chat-heading">Call chat</h2><button id="close-chat" class="button-secondary" aria-label="Close chat"
+              title="Close chat">×</button>
+          </header>
+          <div id="chat-log" role="log" tabindex="0" aria-label="Chat messages"></div>
+          <form id="chat-form">
+            <input id="chat-message" aria-label="Message" placeholder="Join the call to chat" disabled maxlength="1000"
+              required>
+            <button type="submit" class="button-secondary" aria-label="Send message" title="Send message" disabled><svg
+                viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15" />
+              </svg></button>
+          </form>
+        </section>
+        <p id="ping" class="video-stats"></p>
+      </aside>
+    </div>
+
+
+    <dialog id="watch-dialog" aria-labelledby="watch-heading">
+      <form id="watch-form">
+        <h2 id="watch-heading">Watch YouTube together</h2>
+        <label for="watch-url">YouTube video link</label>
+        <input id="watch-url" type="url" placeholder="https://youtu.be/…" required>
+        <div class="watch-actions">
+          <button id="watch-cancel" type="button" class="button-secondary">Cancel</button>
+          <button type="submit" class="button-primary">Share video</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+</body>
+
+</html>
