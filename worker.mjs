@@ -184,6 +184,9 @@ export class Room {
         const position = Math.min(86400, Math.max(0, message.position));
         watch = { ...current, position, updatedAt: Date.now(), revision: current.revision + 1 };
         seekBy = name || "Guest";
+      } else if (message.action === "ended") {
+        if (!current.playing || current.revision !== message.revision) return;
+        watch = { ...current, position: 0, playing: false, updatedAt: Date.now(), revision: current.revision + 1 };
       } else if (message.action === "play" || message.action === "pause") {
         const playing = message.action === "play";
         if (playing === current.playing) return;

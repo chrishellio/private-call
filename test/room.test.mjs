@@ -103,6 +103,16 @@ test("shared playback reaches late arrivals and honors playback transitions", ()
   assert.equal(guest.messages.at(-1).watch.playing, true);
   guest.receive({ type: "watch-sync", requestId: 7 });
   assert.equal(guest.messages.at(-1).requestId, 7);
+  const playing = guest.messages.at(-1).watch;
+  guest.receive({ type: "watch-command", action: "ended", id: watch.id, revision: playing.revision - 1 });
+  assert.equal(guest.messages.at(-1).watch, playing);
+  guest.receive({ type: "watch-command", action: "ended", id: watch.id, revision: playing.revision });
+  assert.equal(host.messages.at(-1).watch.playing, false);
+  assert.equal(host.messages.at(-1).watch.position, 0);
+  assert.deepEqual(guest.messages.at(-1).watch, host.messages.at(-1).watch);
+
+  host.receive({ type: "watch-command", action: "play", id: watch.id });
+  assert.equal(guest.messages.at(-1).watch.playing, true);
   host.receive({ type: "watch-command", action: "stop", id: watch.id });
   assert.equal(guest.messages.at(-1).watch, null);
 });

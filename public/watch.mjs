@@ -325,6 +325,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
       if (next.revision <= pendingPlayback.revision && performance.now() < pendingPlayback.expiresAt) return;
       pendingPlayback = undefined;
     }
+    const rewound = same && state.playing && !next.playing && next.position === 0;
     if (!same) reset();
     state = { ...next, receivedAt: sentAt === undefined ? performance.now() : (sentAt + performance.now()) / 2 };
     if (same) {
@@ -337,7 +338,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
         clearTimeout(noticeTimer);
         noticeTimer = setTimeout(() => { seekNotice.textContent = ""; }, 3500);
       }
-      sync(!!seekBy);
+      sync(Boolean(seekBy) || rewound);
       return;
     }
     panel.hidden = false;
@@ -403,7 +404,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
             status.textContent = "";
             updatePlayButton();
           } else if (event.data === YT.PlayerState.ENDED && state.playing) {
-            send({ type: "watch-command", action: "pause", id: state.id, position: 0 });
+            send({ type: "watch-command", action: "ended", id: state.id, revision: state.revision });
           }
         },
         onError() {
@@ -447,7 +448,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   };
   function requestPlayback(action, fromPlayer = false) {
     const position = player.getCurrentTime();
-    if (!send({ type: "watch-command", action, id: state.id, position })) return;
+    if (!send({ type: "watch-command", action, id: state.id })) return;
     pendingPlayback = { revision: state.revision, expiresAt: performance.now() + 3500 };
     state = { ...state, playing: action === "play", position, receivedAt: performance.now() };
     if (!fromPlayer) {
