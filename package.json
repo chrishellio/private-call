@@ -8,14 +8,23 @@
     "test": "node --test test/*.test.mjs",
     "build": "wrangler deploy --dry-run --outdir dist",
     "test:e2e": "playwright test",
-    "verify": "npm run check && npm test && npm run test:e2e && npm run build"
+    "verify": "npm run check && npm run test:coverage && npm run build",
+    "test:coverage": "c8 npm run test:all",
+    "test:all": "npm test && npm run test:e2e"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
+    "c8": "^12.0.0",
     "wrangler": "^4.171.0"
   },
   "description": "Invite-only WebRTC calls with synchronized YouTube playback.",
   "engines": {
     "node": ">=22.12.0"
+  },
+  "overrides": {
+    "test-exclude": {
+      "glob": "^15.0.0",
+      "minimatch": "^11.0.10"
+    }
   }
 }

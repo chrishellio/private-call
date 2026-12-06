@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import worker, { Room } from "../worker.mjs";
 
-function createRoom() {
+function createRoom(hostKey = "test-host-code") {
   const sockets = [];
-  const room = new Room({ getWebSockets: () => sockets }, { HOST_KEY: "test-host-code" });
-  function connect(id) {
-    let attachment = { id, approved: false, host: false, name: "Guest" };
+  const room = new Room({ getWebSockets: () => sockets, acceptWebSocket: socket => sockets.push(socket) }, { HOST_KEY: hostKey });
+  function connect(id, attach = true) {
+    let attachment = id ? { id, approved: false, host: false, name: "Guest" } : undefined;
     const socket = {
       readyState: 1,
       messages: [],
@@ -20,10 +20,10 @@ function createRoom() {
       },
       receive(message) { room.webSocketMessage(this, JSON.stringify(message)); },
     };
-    sockets.push(socket);
+    if (attach) sockets.push(socket);
     return socket;
   }
-  return { connect };
+  return { connect, room };
 }
 
 test("only same-origin WebSocket requests for valid rooms reach the binding", async () => {
@@ -137,4 +137,81 @@ test("the host sees only guests who requested admission, and a full room answers
   host.receive({ type: "admit", to: "waiting" });
   assert.equal(waiting.code, 4003);
   assert.deepEqual(host.messages.at(-1), { type: "join-request-left", from: "waiting" });
+});
+
+test("the WebSocket handshake allocates a participant and rejects excess pending sockets", t => {
+  const { connect, room } = createRoom();
+  const client = {};
+  let server;
+  t.mock.method(globalThis, "Response", function (body, options) { return { body, ...options }; });
+  Object.defineProperty(globalThis, "WebSocketPair", {
+    configurable: true,
+    value: function () { server = connect(undefined, false); return [client, server]; },
+  });
+  t.after(() => { delete globalThis.WebSocketPair; });
+  assert.deepEqual(room.fetch(), { body: null, status: 101, webSocket: client });
+  assert.match(server.deserializeAttachment().id, /^[\w-]{36}$/);
+  for (let index = 0; index < 7; index++) room.fetch();
+  room.fetch();
+  assert.equal(server.code, 4003);
+});
+
+test("rejects malformed traffic and preserves the active host during a second sign-in", () => {
+  const { connect, room } = createRoom();
+  const host = connect("host");
+  const guest = connect("guest");
+  const isolated = connect(undefined);
+  for (const raw of ["{", "null", "4", new Uint8Array(2), "x".repeat(32_001)]) {
+    room.webSocketMessage(guest, raw);
+  }
+  room.webSocketMessage(isolated, "{}");
+  assert.deepEqual(guest.messages, []);
+  host.receive({ type: "hello", name: " ", hostKey: "test-host-code" });
+  guest.receive({ type: "hello", name: "Second host", hostKey: "test-host-code" });
+  assert.equal(guest.messages[0].type, "host-already-active");
+  assert.equal(host.messages.at(-1).name, "Second host");
+  host.receive({ type: "admit", to: "host" });
+  host.receive({ type: "deny", to: "guest" });
+  assert.equal(guest.code, 4005);
+  assert.equal(host.messages.at(-1).type, "join-request-left");
+  const rejected = connect("rejected");
+  rejected.receive({ type: "hello", name: "Guest", hostKey: "xxxx-host-code" });
+  assert.equal(rejected.code, 4006);
+  const missingSecret = createRoom("").connect("unconfigured");
+  missingSecret.receive({ type: "hello", name: "Guest", hostKey: "" });
+  assert.equal(missingSecret.code, 4006);
+});
+
+test("relays profile, ICE and restart messages and clears playback on host departure", () => {
+  const { connect } = createRoom();
+  const host = connect("host");
+  const guest = connect("guest");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  guest.receive({ type: "hello", name: "Guest" });
+  host.receive({ type: "admit", to: "guest" });
+  guest.receive({ type: "profile", name: 7, muted: true, cameraOff: true });
+  assert.deepEqual(host.messages.at(-1), { type: "profile", name: "Guest", muted: true, cameraOff: true, from: "guest" });
+  guest.receive({ to: "host", candidate: { candidate: "candidate:test" } });
+  assert.deepEqual(host.messages.at(-1), { candidate: { candidate: "candidate:test" }, from: "guest" });
+  guest.receive({ type: "restart-request", to: "host" });
+  assert.deepEqual(host.messages.at(-1), { type: "restart-request", from: "guest" });
+  const delivered = host.messages.length;
+  guest.receive({ type: "chat", message: "  " });
+  guest.receive({ candidate: { candidate: "candidate:test" } });
+  guest.receive({ to: "host", description: { type: "rollback" } });
+  assert.equal(host.messages.length, delivered);
+  host.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
+  const id = guest.messages.at(-1).watch.id;
+  host.receive({ type: "watch-command", action: "play", id });
+  host.receive({ type: "watch-command", action: "pause", id });
+  assert.equal(guest.messages.at(-1).watch.playing, false);
+  host.receive({ type: "watch-command", action: "pause", id });
+  host.receive({ type: "watch-command", action: "ignored", id });
+  guest.receive({ type: "watch-sync", requestId: "invalid" });
+  assert.equal(guest.messages.at(-1).requestId, undefined);
+  host.receive({ type: "leave" });
+  assert.deepEqual(guest.messages.at(-1), { type: "watch-state", watch: null });
+  guest.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
+  guest.receive({ type: "hello", name: "New host", hostKey: "test-host-code" });
+  assert.deepEqual(guest.messages.at(-1), { type: "host" });
 });

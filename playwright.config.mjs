@@ -5,8 +5,10 @@ const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "./test/e2e",
+  workers: 1,
   use: {
     baseURL,
+    actionTimeout: 8000,
     browserName: "chromium",
     launchOptions: {
       args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],

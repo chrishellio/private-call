@@ -343,6 +343,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     }
     panel.hidden = false;
     stage.setAttribute("data-watching", "");
+    onWatchModeChange(true);
     layoutTiles();
     showControls();
     status.textContent = "Loading YouTube…";
