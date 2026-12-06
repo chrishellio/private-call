@@ -2,7 +2,7 @@
 
 An invite-only video room for up to four people, with in-call chat and synchronized YouTube playback. A host creates a room and approves each guest. Guests join from a link without creating an account.
 
-![Private Call lobby with a camera preview and device settings](docs/lobby.png)
+![Two-person call with cameras off, call controls, and chat open](docs/call.png)
 
 ## Run locally
 
@@ -21,7 +21,7 @@ npm run dev
 
 Open [localhost:8787](http://localhost:8787), enter a display name, and enter the code under **Host sign-in**. Start the call, copy the guest link, and open it in a separate browser profile or private window. Enter a guest name and approve the request from the host window. Use headphones or mute one window if both sessions are on the same machine.
 
-Select **Preview devices** to check camera, microphone level, and speaker output before joining. Camera and microphone access requires HTTPS or localhost.
+Select **Preview devices** to check camera, microphone level, and speaker output before joining. [See the device lobby](docs/lobby.png). Camera and microphone access requires HTTPS or localhost.
 
 ## How it works
 
@@ -44,6 +44,6 @@ npm test
 npm run build
 ```
 
-The test suite covers host authentication, guest admission and removal, message routing, watch state, and YouTube URL parsing. The build runs a Wrangler deployment dry run.
+The test suite covers host authentication, guest admission, room capacity, participant removal, message routing, watch state, and YouTube URL parsing. The build runs a Wrangler deployment dry run.
 
 For a live instance, sign in with `npx wrangler login`, select your Cloudflare account if prompted, configure the secret with `npx wrangler secret put HOST_KEY`, and run `npm run deploy`. Use a separate, randomly generated code for the deployed instance.

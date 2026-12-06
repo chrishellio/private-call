@@ -106,3 +106,25 @@ test("shared playback reaches late arrivals and honors playback transitions", ()
   host.receive({ type: "watch-command", action: "stop", id: watch.id });
   assert.equal(guest.messages.at(-1).watch, null);
 });
+
+test("the host sees only guests who requested admission, and a full room answers pending requests", () => {
+  const { connect } = createRoom();
+  const idle = connect("idle");
+  const waiting = connect("waiting");
+  waiting.receive({ type: "hello", name: "Waiting" });
+  const host = connect("host");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  assert.deepEqual(host.messages.slice(1), [{ type: "join-request", from: "waiting", name: "Waiting" }]);
+  host.receive({ type: "admit", to: "idle" });
+  assert.deepEqual(idle.messages, []);
+
+  for (const id of ["first", "second", "third"]) {
+    const guest = connect(id);
+    guest.receive({ type: "hello", name: id });
+    host.receive({ type: "admit", to: id });
+    assert.equal(guest.messages[0].type, "admitted");
+  }
+  host.receive({ type: "admit", to: "waiting" });
+  assert.equal(waiting.code, 4003);
+  assert.deepEqual(host.messages.at(-1), { type: "join-request-left", from: "waiting" });
+});

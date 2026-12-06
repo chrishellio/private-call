@@ -125,6 +125,9 @@ async function preferWidescreen(track, profile) {
 }
 
 async function capture(inputs, profile) {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new DOMException("Media capture unavailable", "NotSupportedError");
+  }
   const requested = Object.fromEntries(Object.entries(inputs)
     .map(([kind, deviceId]) => [kind, deviceConstraint(deviceId)]));
   const stream = await navigator.mediaDevices.getUserMedia(requested);
@@ -298,6 +301,10 @@ async function listDevices() {
 
 function mediaError(error, subject) {
   switch (error.name) {
+    case "NotSupportedError":
+      return window.isSecureContext
+        ? "This browser does not support camera and microphone access."
+        : "Open this call over HTTPS or localhost to use your camera and microphone.";
     case "NotAllowedError":
       return `Allow ${subject} access in your browser, then try again.`;
     case "NotFoundError":
@@ -924,8 +931,7 @@ function showJoinRequest(session, id, name) {
     button.className = className;
     button.textContent = title;
     button.onclick = () => {
-      if (call !== session || !session.host) return;
-      send(session, { type, to: id });
+      if (call !== session || !session.host || !send(session, { type, to: id })) return;
       row.remove();
       ui["join-requests"].hidden = !ui["join-requests"].childElementCount;
     };
@@ -1309,7 +1315,7 @@ videoStage.addEventListener("fullscreenchange", () => {
 
 ui.copy.onclick = async () => {
   const session = call;
-  if (!session) return;
+  if (!session?.admitted) return;
   try {
     await navigator.clipboard.writeText(location.href);
     if (call !== session) return;
@@ -1321,8 +1327,12 @@ ui.copy.onclick = async () => {
   }
 };
 ui.leave.onclick = () => {
-  end(call, "Call ended. Start a new call to get a fresh guest link.");
-  room = "";
-  history.replaceState(null, "", location.pathname);
-  updateLobby();
+  const session = call;
+  if (!session) return;
+  if (session.host) {
+    room = "";
+    history.replaceState(null, "", location.pathname);
+  }
+  end(session, session.host ? "Call ended. Start a new call to get a fresh guest link." : "You left the call.");
+  displayName.focus();
 };

@@ -99,12 +99,15 @@ export class Room {
             peer.send(JSON.stringify({ type: "participant-joined", from: attachment.id, offerer: true }));
           }
         }
-        for (const pending of this.sockets().filter(socket => socket !== sender && !socket.deserializeAttachment().approved)) {
+        for (const pending of this.sockets()) {
           const guest = pending.deserializeAttachment();
-          sender.send(JSON.stringify({ type: "join-request", from: guest.id, name: guest.name }));
+          if (guest.requested && !guest.approved) {
+            sender.send(JSON.stringify({ type: "join-request", from: guest.id, name: guest.name }));
+          }
         }
         return;
       }
+      attachment.requested = !attachment.approved;
       sender.serializeAttachment(attachment);
       if (message.hostKey) sender.send(JSON.stringify({ type: "host-already-active" }));
       if (!attachment.approved) this.host()?.send(JSON.stringify({ type: "join-request", from: attachment.id, name: attachment.name }));
@@ -118,7 +121,11 @@ export class Room {
         target.close(4004, "Removed by host");
       } else if (!guest.approved && message.type === "deny") {
         target.close(4005, "Join request declined");
-      } else if (!guest.approved && message.type === "admit" && this.participants().length < MAX_PARTICIPANTS) {
+      } else if (!guest.approved && guest.requested && message.type === "admit") {
+        if (this.participants().length >= MAX_PARTICIPANTS) {
+          target.close(4003, "Call is full");
+          return;
+        }
         guest.approved = true;
         target.serializeAttachment(guest);
         target.send(JSON.stringify({ type: "admitted", host: false }));
@@ -200,7 +207,7 @@ export class Room {
     const attachment = sender.deserializeAttachment();
     if (!attachment?.id) return;
     if (attachment.approved) this.notifyLeave(attachment.id, sender);
-    else this.host()?.send(JSON.stringify({ type: "join-request-left", from: attachment.id }));
+    else if (attachment.requested) this.host()?.send(JSON.stringify({ type: "join-request-left", from: attachment.id }));
     if (attachment.host) for (const peer of this.participants()) this.sendWatch(peer, null);
   }
 }

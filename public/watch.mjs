@@ -58,6 +58,8 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   let state;
   let player;
   let ready;
+  let playerError;
+  let playerReadyTimer;
   let muted = false;
   let blocked;
   let pendingPlayback;
@@ -84,6 +86,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     controls.classList.remove("is-idle");
     controls.inert = false;
     panel.removeAttribute("data-controls-idle");
+    if (playerError) return;
     controlsTimer = setTimeout(() => {
       if (panel.hasAttribute("data-quality-controls") ||
           (controls.contains(document.activeElement) && document.activeElement.matches(":focus-visible")) || draggingSeek) {
@@ -247,6 +250,8 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     expectedPlayerState = undefined;
     setQualityControls(false);
     ready = blocked = false;
+    playerError = undefined;
+    clearTimeout(playerReadyTimer);
     clearInterval(timelineTimer);
     clearInterval(syncTimer);
     clearTimeout(controlsTimer);
@@ -316,14 +321,16 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     }
     const same = state?.id === next.id;
     if (same && next.revision < state.revision) return;
-    if (same && pendingPlayback && next.revision <= pendingPlayback.revision) return;
-    if (same && pendingPlayback && next.revision > pendingPlayback.revision) pendingPlayback = undefined;
+    if (same && pendingPlayback) {
+      if (next.revision <= pendingPlayback.revision && performance.now() < pendingPlayback.expiresAt) return;
+      pendingPlayback = undefined;
+    }
     if (!same) reset();
     state = { ...next, receivedAt: sentAt === undefined ? performance.now() : (sentAt + performance.now()) / 2 };
     if (same) {
       if (!state.playing) {
         blocked = false;
-        status.textContent = "";
+        if (ready) status.textContent = "";
       }
       if (seekBy) {
         seekNotice.textContent = seekBy + " jumped to " + formatTime(state.position);
@@ -349,9 +356,13 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
       frame.allow = "autoplay; encrypted-media";
       frame.referrerPolicy = "strict-origin-when-cross-origin";
       container.replaceChildren(frame);
+      playerReadyTimer = setTimeout(() => {
+        if (state?.id === next.id) failPlayer("YouTube took too long to load. Try sharing the link again.");
+      }, 12000);
       player = new YT.Player(frame, { events: {
         onReady() {
-          if (state?.id !== next.id) return;
+          if (state?.id !== next.id || playerError) return;
+          clearTimeout(playerReadyTimer);
           ready = true;
           player.setVolume(Number(volume.value));
           if (muted) player.mute();
@@ -397,14 +408,25 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
         },
         onError() {
           if (state?.id !== next.id) return;
-          ready = false;
-          play.disabled = true;
-          status.textContent = "This video can’t play here. Try a different YouTube link.";
+          failPlayer("This video can’t play here. Try a different YouTube link.");
         },
       }});
     } catch {
-      if (state?.id === next.id) status.textContent = "YouTube couldn’t load. Try sharing the link again.";
+      if (state?.id === next.id) failPlayer("YouTube couldn’t load. Try sharing the link again.");
     }
+  }
+
+  function failPlayer(message) {
+    playerError = message;
+    ready = blocked = false;
+    clearTimeout(playerReadyTimer);
+    clearInterval(timelineTimer);
+    clearInterval(syncTimer);
+    status.textContent = playerError;
+    syncStatus.textContent = "Playback unavailable";
+    updateTimeline();
+    sync();
+    showControls();
   }
 
   input.oninput = () => input.setCustomValidity("");
@@ -426,7 +448,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   function requestPlayback(action, fromPlayer = false) {
     const position = player.getCurrentTime();
     if (!send({ type: "watch-command", action, id: state.id, position })) return;
-    pendingPlayback = { revision: state.revision };
+    pendingPlayback = { revision: state.revision, expiresAt: performance.now() + 3500 };
     state = { ...state, playing: action === "play", position, receivedAt: performance.now() };
     if (!fromPlayer) {
       expectedPlayerState = state.playing ? 1 : 2;
