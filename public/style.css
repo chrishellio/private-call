@@ -38,7 +38,10 @@ button:disabled { opacity: .48; }
 
 .topbar {
   min-height: 44px;
-  padding: 4px clamp(10px, 2vw, 24px);
+  --header-gutter: clamp(10px, 2vw, 24px);
+  padding: max(4px, env(safe-area-inset-top))
+    max(var(--header-gutter), env(safe-area-inset-right)) 4px
+    max(var(--header-gutter), env(safe-area-inset-left));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -82,6 +85,8 @@ h1 { font-size: .95rem; letter-spacing: -.018em; }
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 248px;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  --dock-bottom: max(12px, env(safe-area-inset-bottom));
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -203,7 +208,7 @@ select:disabled { color: var(--muted); }
 .call-bar {
   position: absolute;
   left: 50%;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: var(--dock-bottom);
   z-index: 6;
   width: max-content;
   max-width: calc(100% - 16px);
@@ -258,8 +263,6 @@ select:disabled { color: var(--muted); }
   .device-panel { max-height: min(27dvh, 210px); padding: 12px; }
   h2 { margin-bottom: 10px; }
   .device-fields { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .call-dock { max-width: 100%; gap: 6px; }
-  .call-dock button { min-width: 0; min-height: 40px; padding: 7px 5px; font-size: .75rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
@@ -910,7 +913,7 @@ select, #display-name, #watch-url { color: #f5f5f7; background: #121721; border-
 #watch-panel .watch-controls {
   position: absolute;
   left: 50%;
-  bottom: calc(var(--call-bar-height, 56px) + max(12px, env(safe-area-inset-bottom)) + 28px);
+  bottom: calc(var(--call-bar-height, 56px) + var(--dock-bottom) + 28px);
   width: min(620px, calc(100% - 20px));
   max-height: calc(100% - var(--call-bar-height, 56px) - 64px);
   overflow-y: auto;
@@ -1053,7 +1056,7 @@ select, #display-name, #watch-url { color: #f5f5f7; background: #121721; border-
 
 /* Keep the shared video controls clearly separated from the call dock. */
 #watch-panel .watch-controls {
-  bottom: calc(var(--call-bar-height, 64px) + max(12px, env(safe-area-inset-bottom)) + 28px);
+  bottom: calc(var(--call-bar-height, 64px) + var(--dock-bottom) + 28px);
   max-height: calc(100% - var(--call-bar-height, 64px) - 76px);
   box-sizing: border-box;
 }
@@ -1062,26 +1065,78 @@ select, #display-name, #watch-url { color: #f5f5f7; background: #121721; border-
   #watch-panel .watch-controls {
     width: min(460px, calc(100% - 20px));
     padding: 8px 10px;
-    bottom: calc(var(--call-bar-height, 112px) + max(12px, env(safe-area-inset-bottom)) + 24px);
+    bottom: calc(var(--call-bar-height, 112px) + var(--dock-bottom) + 24px);
     max-height: calc(100% - var(--call-bar-height, 112px) - 64px);
   }
   .watch-actions { justify-content: center; gap: 6px; }
   .watch-volume { font-size: .72rem; }
 }
 
-/* Compact screens: keep chat and shared playback above the call dock. */
 @media (max-width: 850px) {
   .workspace[data-in-call] .chat:not([hidden]) {
-    inset: auto 0 calc(var(--chat-keyboard-offset, 0px) + var(--call-bar-height, 112px) + max(10px, env(safe-area-inset-bottom)));
-    max-height: calc(var(--chat-visible-height, 100dvh) - var(--call-bar-height, 112px) - 24px);
+    --chat-dock-clearance: calc(var(--call-bar-height, 64px) + var(--dock-bottom) + 8px);
+    inset: auto env(safe-area-inset-right)
+      max(var(--chat-keyboard-offset, 0px), var(--chat-dock-clearance))
+      env(safe-area-inset-left);
+    max-height: max(0px, calc(var(--chat-visible-height, 100dvh) -
+      max(0px, var(--chat-dock-clearance) - var(--chat-keyboard-offset, 0px)) - 12px));
+  }
+
+  #display-name, #host-code, #watch-url, #chat-form input { font-size: 1rem; }
+  #chat-form button, #close-chat, #toggle-chat, .fullscreen-icon { min-width: 44px; min-height: 44px; }
+  #chat-log { overscroll-behavior: contain; }
+  .workspace:not([data-in-call]) .device-panel {
+    padding-bottom: max(20px, env(safe-area-inset-bottom));
+  }
+
+  .workspace[data-in-call] .videos:not([data-watching], :fullscreen, [data-expanded]) {
+    padding-bottom: calc(var(--call-bar-height, 64px) + var(--dock-bottom) + 8px);
+  }
+  .join-requests {
+    max-height: min(45%, 18rem);
+    overflow-y: auto;
   }
 }
+
+@media (max-width: 850px) and (pointer: coarse) {
+  .call-dock button { min-width: 44px; min-height: 44px; }
+  .join-request button, #copy { min-height: 44px; }
+}
+
+@media (max-width: 480px) {
+  .workspace[data-in-call] .call-bar { width: min(440px, calc(100% - 16px)); }
+  .call-dock {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .media-controls {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .call-dock button {
+    min-height: 44px;
+    padding: 4px;
+    font-size: .75rem;
+  }
+  .split-control > button:first-child { flex: 1; min-width: 44px; }
+  .split-control .split-arrow { flex: 0 0 44px; padding: 0; }
+  #watch-open[hidden] + #leave { grid-column: 1 / -1; }
+  #copy { min-height: 44px; }
+}
+
 @media (max-width: 580px) {
   #watch-panel .watch-controls {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: 7px;
-    bottom: calc(var(--call-bar-height, 112px) + max(10px, env(safe-area-inset-bottom)) + 20px);
+    bottom: calc(var(--call-bar-height, 112px) + var(--dock-bottom) + 20px);
   }
   #watch-panel .watch-actions {
     display: grid;
@@ -1097,7 +1152,7 @@ select, #display-name, #watch-url { color: #f5f5f7; background: #121721; border-
   #watch-panel .watch-controls {
     padding: 6px 9px;
     gap: 4px;
-    bottom: calc(var(--call-bar-height, 64px) + max(8px, env(safe-area-inset-bottom)) + 16px);
+    bottom: calc(var(--call-bar-height, 64px) + var(--dock-bottom) + 16px);
     max-height: calc(100% - var(--call-bar-height, 64px) - 48px);
   }
   #watch-panel .watch-timeline { gap: 5px; font-size: .68rem; }

@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Private Call · Invite-only video rooms</title>
   <meta name="description" content="Start a private video room for up to four people, chat, and watch YouTube together.">
   <meta name="theme-color" content="#111720">
@@ -153,7 +153,6 @@
         <footer class="call-bar" aria-label="Call controls">
           <p id="notice" role="status"></p>
           <div class="call-dock">
-            <button id="watch-open" type="button" class="button-secondary" hidden>Watch YouTube</button>
             <div class="media-controls" aria-label="Audio and video controls">
               <div id="mic-control" class="split-control" hidden>
                 <button id="mute" class="button-secondary" disabled>Mute</button>
@@ -181,6 +180,7 @@
                 <div id="video-settings" class="device-popover" popover aria-label="Camera settings"></div>
               </div>
             </div>
+            <button id="watch-open" type="button" class="button-secondary" hidden>Watch YouTube</button>
             <button id="leave" class="button-danger" disabled hidden>Hang up</button>
           </div>
         </footer>

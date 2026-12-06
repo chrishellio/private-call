@@ -8,12 +8,14 @@ export { expect };
 export const { HOST_KEY } = parseEnv(readFileSync(new URL("./worker.vars", import.meta.url), "utf8"));
 
 export const test = base.extend({
-  peers: async ({ browser, baseURL }, use) => {
+  guestTouch: [false, { option: true }],
+  peers: async ({ browser, baseURL, guestTouch }, use) => {
     const hostContext = await browser.newContext({ baseURL, permissions: ["camera", "microphone"] });
     const guestContext = await browser.newContext({
       baseURL,
       permissions: ["camera", "microphone"],
       viewport: { width: 390, height: 844 },
+      hasTouch: guestTouch,
     });
     const errors = [];
     try {

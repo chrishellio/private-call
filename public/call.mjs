@@ -34,6 +34,7 @@ const videoStage = ui["video-stage"];
 async function setWatchVideoMode(enabled) {
   const session = call;
   if (!session) return;
+  showCallBar();
   const track = session.local?.getVideoTracks()[0];
   if (!track) return;
   try {
@@ -205,8 +206,9 @@ function repositionOpenDevicePopovers() {
 window.addEventListener("resize", repositionOpenDevicePopovers);
 window.addEventListener("scroll", repositionOpenDevicePopovers, true);
 const callBar = document.querySelector(".call-bar");
+const touchLayout = matchMedia("(max-width: 850px) and (pointer: coarse)");
 const callBarObserver = new ResizeObserver(() => {
-  videoStage.style.setProperty("--call-bar-height", Math.ceil(callBar.getBoundingClientRect().height) + "px");
+  videoStage.parentElement.style.setProperty("--call-bar-height", Math.ceil(callBar.getBoundingClientRect().height) + "px");
 });
 callBarObserver.observe(callBar);
 let controlsTimer;
@@ -225,6 +227,7 @@ function showCallBar() {
   if (!call) return;
   clearTimeout(controlsTimer);
   setControlsIdle(false);
+  if (touchLayout.matches && !videoStage.hasAttribute("data-watching")) return;
   controlsTimer = setTimeout(() => {
     if (document.activeElement?.matches(":focus-visible") && callBar.contains(document.activeElement) ||
         fullscreenButtons.includes(document.activeElement) && document.activeElement.matches(":focus-visible") ||
