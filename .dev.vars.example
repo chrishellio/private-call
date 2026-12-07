@@ -1,9 +1,1 @@
 HOST_KEY=replace-with-a-random-host-code
-
-# Optional self-hosted coturn relay.
-# TURN_URLS=turn:turn.example.com:3478?transport=udp
-# TURN_SHARED_SECRET=
-
-# Optional managed Cloudflare Realtime TURN (usage charges may apply).
-# TURN_KEY_ID=
-# TURN_KEY_API_TOKEN=

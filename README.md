@@ -33,9 +33,9 @@ Select **Preview devices** to check camera, microphone level, and speaker output
 | Room Durable Object | Verifies the host code, enforces admission and room limits, relays peer signaling and chat, and broadcasts shared playback state. |
 | YouTube iframe | Plays the video independently on each device. The room synchronizes play, pause, and seek. |
 
-Room links contain a random 192-bit identifier in the URL fragment. The client sends the identifier when opening its signaling socket. The Worker carries signaling and chat. Browsers exchange audio and video over WebRTC, directly when possible or through a TURN relay when configured and needed. The room keeps participant and playback state in WebSocket attachments. The app has no call recording or persistent chat history. Connection diagnostics are kept locally in the browser and can be downloaded from the lobby.
+Room links contain a random 192-bit identifier in the URL fragment. The client sends the identifier when opening its signaling socket. The Worker carries signaling and chat. Browsers exchange audio and video over a direct WebRTC connection. The room keeps participant and playback state in WebSocket attachments. The app has no call recording or persistent chat history. Connection diagnostics are kept locally in the browser and can be downloaded from the lobby.
 
-The room is capped at four participants because each browser sends a copy of its media to every other peer. The default 1080p profile is intended for lower latency, and 4K is available when supported by the device and connection. Configure TURN on deployments that need to support calls across restrictive networks. Shared playback depends on YouTube allowing embedding and on the browser's autoplay policy.
+The room is capped at four participants because each browser sends a copy of its media to every other peer. The default 1080p profile is intended for lower latency, and 4K is available when supported by the device and connection. Shared playback depends on YouTube allowing embedding and on the browser's autoplay policy.
 
 ## Test locally
 
@@ -65,23 +65,6 @@ For a live instance, sign in with `npx wrangler login`, select your Cloudflare a
 
 ### Recover dropped calls
 
-The app automatically tries an ICE restart if the media connection drops and can resume the signaling session after a brief interruption. With no relay configured, it uses direct WebRTC and STUN. If the participants' networks block all direct routes, the call needs a reachable TURN relay.
+The app can resume its connection to the call service after a brief interruption. If the audio and video connection drops, the app keeps retrying the direct WebRTC connection in the background, even after the status reports that video is unavailable. Audio and video can resume once the devices are online and their networks allow a direct connection.
 
-### Use a self-hosted TURN relay
-
-[coturn](https://github.com/coturn/coturn) is free, open-source TURN server software. You can run it on a server you already operate and avoid a managed TURN service fee. The server still needs a public endpoint and enough bandwidth, which your host or internet provider may charge for.
-
-1. Follow the [coturn configuration guide](https://github.com/coturn/coturn/blob/master/README.turnserver) to set up a publicly reachable relay. Configure its listening and relay ports, set a realm, and use `use-auth-secret` with a random `static-auth-secret`. For clients on restrictive networks, configure TURN over TLS with a valid certificate and expose it on TCP port 443 if available.
-2. Run the following in the project directory. For `TURN_URLS`, enter a comma-separated list such as `turn:turn.example.com:3478?transport=udp,turns:turn.example.com:443?transport=tcp`, using only endpoints configured on your relay. For `TURN_SHARED_SECRET`, enter the same value as coturn's `static-auth-secret`.
-
-   ```sh
-   npx wrangler secret put TURN_URLS
-   npx wrangler secret put TURN_SHARED_SECRET
-   npm run deploy
-   ```
-
-3. Start a new call across different networks. In Chromium, open `chrome://webrtc-internals` before joining and inspect the selected ICE candidate pair. A candidate of type `relay` confirms the call is using TURN. A direct connection can still win when it is available.
-
-For local testing, add the same settings to `.dev.vars`. The Worker signs one-hour relay credentials for admitted participants. The shared secret stays on the server.
-
-Existing deployments using `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` can still use Cloudflare Realtime TURN. Self-hosted settings take precedence when both are configured. Cloudflare's managed option can incur usage charges. [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)
+To test recovery on Cloudflare, open the deployed HTTPS call link on a laptop and a phone. Keep the laptop on Wi-Fi and make sure the phone has cellular data enabled. Start the call with both devices on Wi-Fi, then turn off Wi-Fi on the phone and leave it off. Check whether audio and video resume in both directions without either participant rejoining.

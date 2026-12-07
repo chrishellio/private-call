@@ -56,23 +56,6 @@ test("server signals accept current and legacy playback state and reject invalid
   assert.deepEqual(parse({ type: "restart-request", from: "peer" }), { type: "restart-request", from: "peer" });
 });
 
-test("ICE configuration requires a positive lifetime and valid URL and credential types", () => {
-  const iceServers = [{ urls: ["turns:turn.example:443"], username: "test", credential: "temporary" }];
-  const config = { type: "ice-config", iceServers, ttl: 60 };
-  assert.deepEqual(readServerSignal(JSON.stringify(config)), config);
-  for (const invalid of [
-    { ...config, ttl: 0 },
-    { ...config, ttl: "60" },
-    { ...config, iceServers: undefined },
-    { ...config, iceServers: [null] },
-    { ...config, iceServers: [{ urls: [] }] },
-    { ...config, iceServers: [{ urls: [""] }] },
-    { ...config, iceServers: [{ urls: "", username: "test" }] },
-    { ...config, iceServers: [{ urls: "stun:example.com", username: 1 }] },
-    { ...config, iceServers: [{ urls: "stun:example.com", credential: {} }] },
-  ]) assert.equal(readServerSignal(JSON.stringify(invalid)), null);
-});
-
 test("rejects malformed, binary, and oversized messages at both boundaries", () => {
   for (const parse of [readClientSignal, readServerSignal]) {
     for (const raw of ["{", "null", "[]", "true", new Uint8Array(2), " ".repeat(65_537)]) {

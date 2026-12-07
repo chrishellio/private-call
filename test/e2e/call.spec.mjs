@@ -215,6 +215,25 @@ test("reports connection statistics, attempts ICE recovery and keeps chat after 
   await expect(host.getByRole("log")).toContainText("Chat still works");
 });
 
+test("retries unanswered ICE offers after the recovery notice times out", async ({ peers: { host } }) => {
+  const signal = await mockSignaling(host);
+  await host.clock.install();
+  await startCall(host);
+  await expect(callStatus(host)).toHaveText("Waiting for participants…");
+  signal.send({ type: "participant-joined", from: "peer-one", offerer: true });
+  const offers = () => signal.sent.filter(message => message.description?.type === "offer");
+  await expect.poll(() => offers().length).toBe(1);
+
+  await changePeerState(host, "failed");
+  await host.clock.runFor(32_100);
+  await expect(callStatus(host)).toHaveText("A participant’s video connection is unavailable.");
+  const attempts = offers().length;
+  expect(attempts).toBeGreaterThan(1);
+
+  await host.clock.runFor(15_100);
+  await expect.poll(() => offers().length).toBeGreaterThan(attempts);
+});
+
 test("bounds queued chat and unread badges, ignores peer replays, and reports bad negotiation", async ({ peers: { host } }) => {
   const signal = await mockSignaling(host);
   await startCall(host);

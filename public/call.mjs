@@ -390,7 +390,6 @@ function end(session, status) {
   clearTimeout(session.timeout);
   clearTimeout(session.reconnectTimer);
   clearInterval(session.heartbeat);
-  session.finishIceRequest?.();
   clearInterval(session.stats);
   if (session.admitted) send(session, { type: "leave" });
   session.socket?.close();
@@ -483,27 +482,6 @@ function removeParticipant(session, id) {
   }
 }
 
-function relayConfig(session) {
-  if (!session.turn || Date.now() < (session.iceRefreshAt ?? 0)) return;
-  if (session.iceRequest) return session.iceRequest;
-
-  session.iceRequest = new Promise(resolve => {
-    const finish = message => {
-      clearTimeout(timeout);
-      session.finishIceRequest = undefined;
-      const servers = message?.iceServers;
-      if (servers?.length) session.iceServers = servers;
-      // Renew before expiration. Back off briefly when the relay service is unavailable.
-      session.iceRefreshAt = Date.now() + (servers?.length ? (message.ttl - 30) * 1000 : 15_000);
-      resolve();
-    };
-    const timeout = setTimeout(finish, 4000);
-    session.finishIceRequest = finish;
-    if (!send(session, { type: "ice-config" })) finish();
-  }).finally(() => { session.iceRequest = undefined; });
-  return session.iceRequest;
-}
-
 function processSignal(link, message) {
   link.pending = link.pending.then(() => {
     if (call === link.session && link.session.links.get(link.id) === link) return signal(link, message);
@@ -516,7 +494,7 @@ function processSignal(link, message) {
 
 function recoverPeer(link) {
   const { session, peer, id } = link;
-  if (link.recovering || !["disconnected", "failed"].includes(peer.connectionState)) return;
+  if (link.restartTimer !== undefined || !["disconnected", "failed"].includes(peer.connectionState)) return;
   link.recovering = true;
   const retry = () => {
     if (session.links.get(id) !== link) return;
@@ -525,12 +503,11 @@ function recoverPeer(link) {
       if (link.offerer) processSignal(link, { type: "restart-request" });
       else send(session, { type: "restart-request", to: id });
     }
-    link.restartTimer = setTimeout(retry, 8000);
+    link.restartTimer = setTimeout(retry, link.recovering ? 8000 : 15000);
   };
   link.restartTimer = setTimeout(retry, peer.connectionState === "failed" ? 0 : 2000);
   link.recoveryTimer = setTimeout(() => {
     if (call !== session || session.links.get(id) !== link) return;
-    clearTimeout(link.restartTimer);
     link.recovering = false;
     diagnostic("peer-recovery-timeout");
     updateGallery(session);
@@ -602,6 +579,7 @@ function addParticipant(session, id, offerer) {
       return;
     } else if (peer.connectionState === "connected") {
       clearTimeout(link.restartTimer);
+      link.restartTimer = undefined;
       clearTimeout(link.recoveryTimer);
       link.recovering = false;
       configureOutgoingVideo(session);
@@ -637,28 +615,23 @@ async function replaceOutgoingTrack(session, kind, previous, replacement) {
 
 async function signal(link, message) {
   const { peer, session } = link;
-  if (session.turn && (message.type === "offer-now" || message.type === "restart-request" || message.description?.type === "offer")) {
-    await relayConfig(session);
-    if (call !== session || session.links.get(link.id) !== link) return;
-    if (session.iceServers && session.iceServers !== link.iceServers) {
-      try {
-        peer.setConfiguration({ ...peer.getConfiguration(), iceServers: session.iceServers });
-        link.iceServers = session.iceServers;
-      } catch {
-        diagnostic("turn-config-rejected");
-      }
-    }
-  }
   const reply = payload => session.links.get(link.id) === link && send(session, { ...payload, to: link.id });
   if (message.type === "offer-now" || message.type === "restart-request") {
     const restart = message.type === "restart-request";
-    if (restart && (!link.offerer || link.restarting || peer.signalingState !== "stable")) return;
-    if (restart) link.restarting = true;
+    if (restart) {
+      if (!link.offerer) return;
+      if (peer.signalingState === "have-local-offer") {
+        // The answer may have been lost during the interruption.
+        if (Date.now() - link.offerSentAt < 8000) return;
+        await peer.setLocalDescription({ type: "rollback" });
+      }
+      if (peer.signalingState !== "stable") return;
+    }
     await peer.setLocalDescription(await peer.createOffer({ iceRestart: restart }));
+    link.offerSentAt = Date.now();
     reply({ description: peer.localDescription });
   } else if (message.description) {
     await peer.setRemoteDescription(message.description);
-    if (message.description.type === "answer") link.restarting = false;
     for (const candidate of link.candidates.splice(0)) await peer.addIceCandidate(candidate);
     if (message.description.type === "offer") {
       await peer.setLocalDescription(await peer.createAnswer());
@@ -776,7 +749,6 @@ function reconnectSignaling(session) {
   const socket = session.socket;
   session.socket = undefined;
   socket?.close(4000, "Retrying connection");
-  session.finishIceRequest?.();
   if (!session.reconnectUntil) {
     session.reconnectUntil = Date.now() + SIGNAL_RECONNECT_MS;
     session.reconnectAttempts = 0;
@@ -885,7 +857,6 @@ function connectSignaling(session) {
     if (session.reconnectUntil) return;
     if (message.type === "admitted") {
       session.admitted = true;
-      session.turn = message.turn === true;
       if (typeof message.resumeToken === "string" && !session.resumeToken) {
         session.resumeToken = message.resumeToken;
         session.heartbeat = setInterval(() => checkSignaling(session), 10_000);
@@ -901,10 +872,6 @@ function connectSignaling(session) {
       }
       updateGallery(session);
       publishProfile(session);
-      return;
-    }
-    if (message.type === "ice-config") {
-      session.finishIceRequest?.(message);
       return;
     }
     if (message.type === "watch-state") {
