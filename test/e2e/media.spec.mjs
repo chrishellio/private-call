@@ -3,6 +3,7 @@ import { HOST_KEY, callStatus, connectPeers, expect, mockSignaling, mockYouTube,
 test("previews devices on a narrow screen and rejects an incorrect host code", async ({ peers: { host, guest } }) => {
   await guest.goto("/");
   await expect(guest.getByRole("heading", { name: "Start a private call" })).toBeVisible();
+  await expect(guest.locator("#quality")).toHaveValue("4k");
   const layout = await guest.evaluate(() => {
     const bounds = selector => document.querySelector(selector).getBoundingClientRect();
     return {
@@ -65,7 +66,7 @@ test("switches preview and call devices, restores failed settings, and forgets t
   await expect(host.locator("#video-settings")).toHaveAttribute("data-side", "bottom");
   await host.locator("#video").selectOption("test-camera");
   await expect(host.locator("#video")).toBeEnabled();
-  await host.locator("#quality").selectOption("4k");
+  await host.locator("#quality").selectOption("low");
   await expect(host.locator("#quality")).toBeEnabled();
   await host.evaluate(() => { window.captureError = "NotFoundError"; });
   await host.locator("#video").selectOption("");
@@ -198,7 +199,7 @@ test("handles a missing saved output and failed camera constraints without losin
   await host.getByRole("button", { name: "Stop watching" }).click();
   await expect(host.locator("#notice")).toContainText("Couldn’t restore the selected camera quality");
   await host.getByRole("button", { name: "Choose camera" }).click();
-  await host.locator("#quality").selectOption("4k");
+  await host.locator("#quality").selectOption("low");
   await expect(host.locator("#notice")).toContainText("Couldn’t change video quality");
   await expect(callStatus(host)).toHaveText("2 people in the call");
 });
@@ -239,7 +240,7 @@ test("keeps camera selection usable in watch mode and falls back to byte audio s
   await shareVideo(host);
 
   await host.getByRole("button", { name: "Choose camera" }).click();
-  await host.locator("#quality").selectOption("4k");
+  await host.locator("#quality").selectOption("low");
   await expect(host.locator("#quality")).toBeEnabled();
   await host.locator("#video").selectOption("test-camera");
   await expect(host.locator("#video")).toBeEnabled();

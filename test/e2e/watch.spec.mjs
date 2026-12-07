@@ -112,7 +112,7 @@ test("shares a video, reports an unavailable player, and clears both players whe
   }
 });
 
-test("shares seek, audio controls and playback recovery, and preserves resized camera tiles", async ({ peers: { host, guest } }) => {
+test("shares seek without YouTube settings controls and preserves resized camera tiles", async ({ peers: { host, guest } }) => {
   await mockYouTube(host);
   await mockYouTube(guest);
   await connectPeers(host, guest);
@@ -125,23 +125,38 @@ test("shares seek, audio controls and playback recovery, and preserves resized c
 
   await shareVideo(host);
   await expect(guest.locator("#watch-play")).toBeEnabled();
-  const callBar = host.locator(".call-bar");
-  await callBar.getByRole("button", { name: "YouTube settings" }).click();
-  await host.getByLabel("Playback speed for everyone").selectOption("1.5");
   for (const page of [host, guest]) {
-    await expect.poll(() => page.evaluate(() => window.testPlayer.rate)).toBe(1.5);
+    await expect(page.locator("#watch-player iframe")).toHaveAttribute("src", /[?&]controls=0(?:&|$)/);
+    await expect(page.locator(".watch-controls").getByRole("button", { name: "Quality", exact: true })).toHaveCount(0);
+    await expect(page.locator("#watch-surface")).toBeVisible();
+    await expect.poll(() => page.locator("#video-stage").evaluate(stage => {
+      const bar = stage.querySelector(".call-bar").getBoundingClientRect();
+      const playback = stage.querySelector(".watch-controls").getBoundingClientRect();
+      return bar.top - playback.bottom;
+    })).toBeGreaterThanOrEqual(12);
   }
-  await host.getByRole("button", { name: "Quality and subtitles" }).click();
-  await expect(host.getByText("Tap or hover over the video")).toBeVisible();
-  await expect(host.locator("#watch-surface")).toBeHidden();
-  await expect(guest.locator("#watch-surface")).toBeVisible();
-  await host.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(host.locator("#watch-surface")).toBeVisible();
   const seek = host.getByRole("slider", { name: "Seek for everyone" });
   await seek.fill("28");
   await expect(guest.locator("#watch-seek-notice")).toContainText("Alex jumped to 0:28");
-  await host.getByRole("slider", { name: "YouTube volume" }).fill("43");
-  expect(await host.evaluate(() => window.testPlayer.volume)).toBe(43);
+
+  const volume = host.getByRole("slider", { name: "YouTube volume" });
+  const muteVideo = host.locator(".watch-controls").getByRole("button", { name: "Mute video", exact: true });
+  const muteBounds = await muteVideo.boundingBox();
+  const volumeBounds = await volume.boundingBox();
+  expect(volumeBounds.x).toBeGreaterThanOrEqual(muteBounds.x + muteBounds.width);
+  expect(volumeBounds.x - (muteBounds.x + muteBounds.width)).toBeLessThan(12);
+  expect(volumeBounds.width).toBeLessThan(80);
+  await volume.fill("43");
+  await expect.poll(() => host.evaluate(() => window.testPlayer.volume)).toBe(43);
+  await muteVideo.click();
+  await expect(muteVideo).toHaveAttribute("aria-pressed", "true");
+  await expect(volume).toHaveValue("0");
+  await expect.poll(() => host.evaluate(() => window.testPlayer.volume)).toBe(0);
+  await muteVideo.click();
+  await expect(muteVideo).toHaveAttribute("aria-pressed", "false");
+  await expect(volume).toHaveValue("43");
+  await expect.poll(() => host.evaluate(() => window.testPlayer.volume)).toBe(43);
+  expect(await guest.evaluate(() => window.testPlayer.volume)).toBe(100);
 
   await host.getByRole("button", { name: "Mute incoming sound" }).click();
   expect(await host.evaluate(() => window.testPlayer.muted)).toBe(true);
@@ -300,14 +315,8 @@ test("ignores stale shared playback reports and retries a paused player locally"
   await host.clock.fastForward(3800);
   signal.send({ type: "watch-state", watch });
   await expect(play).toHaveAttribute("aria-label", "Play video for everyone");
-  await host.locator("#watch-panel").dispatchEvent("pointerdown");
-  await host.getByRole("button", { name: "YouTube settings" }).click();
-  await host.getByRole("button", { name: "Quality and subtitles" }).click();
   await host.clock.runFor(4100);
-  await expect(host.getByText("Tap or hover over the video")).toBeVisible();
-  await host.getByRole("button", { name: "Done", exact: true }).click();
-  await host.clock.runFor(4100);
-  await expect(host.locator("#watch-panel")).toHaveAttribute("data-controls-idle", "");
+  await expect(play).toBeVisible();
   const syncCount = () => signal.sent.filter(message => message.type === "watch-sync").length;
   const pausedCount = syncCount();
   await host.clock.fastForward(10_100);

@@ -123,7 +123,7 @@ function configureOutgoingVideo(session) {
 
 const deviceFields = document.querySelector(".device-fields");
 const deviceLabels = ["video", "audio", "speaker", "quality"].map(id => ui[id].closest("label"));
-const callPopovers = ["audio-settings", "speaker-settings", "video-settings", "watch-settings"].map(id => ui[id]);
+const callPopovers = ["audio-settings", "speaker-settings", "video-settings"].map(id => ui[id]);
 function positionCallPopover(trigger, menu) {
   if (!menu.matches(":popover-open")) return;
   const anchor = trigger.getBoundingClientRect();
@@ -168,13 +168,13 @@ const callBarObserver = new ResizeObserver(() => {
 });
 callBarObserver.observe(callBar);
 let controlsTimer;
-const fullscreenButtons = [ui.fullscreen, ui["exit-fullscreen"]];
+const stageButtons = [ui.fullscreen, ui["exit-fullscreen"], ui["toggle-chat"]];
 
 function setControlsIdle(idle) {
   callBar.classList.toggle("is-idle", idle);
   videoStage.toggleAttribute("data-call-controls-idle", idle);
   callBar.inert = idle;
-  for (const button of fullscreenButtons) {
+  for (const button of stageButtons) {
     const keepVisible = button === ui.fullscreen &&
       videoStage.matches("[data-watching]:not(:fullscreen, [data-expanded])");
     const buttonIdle = idle && !keepVisible;
@@ -187,12 +187,11 @@ function showCallBar() {
   if (!call) return;
   clearTimeout(controlsTimer);
   setControlsIdle(false);
-  if (videoStage.hasAttribute("data-native-watch-controls") ||
-      touchLayout.matches && !videoStage.matches(":fullscreen, [data-expanded], [data-watching]")) return;
+  if (touchLayout.matches && !videoStage.matches(":fullscreen, [data-expanded], [data-watching]")) return;
   controlsTimer = setTimeout(() => {
     const focused = document.activeElement;
     if (focused?.matches(":focus-visible") &&
-        (callBar.contains(focused) || fullscreenButtons.includes(focused) ||
+        (callBar.contains(focused) || stageButtons.includes(focused) ||
           focused.matches(".video-tiles :is(button, .watch-tile-resize)")) ||
         ui["watch-dialog"].open || [...callBar.querySelectorAll("[popover]")].some(menu => menu.matches(":popover-open"))) {
       showCallBar();
@@ -206,7 +205,7 @@ videoStage.addEventListener("pointermove", showCallBar);
 videoStage.addEventListener("pointerdown", showCallBar);
 document.addEventListener("keydown", showCallBar);
 callBar.addEventListener("focusin", showCallBar);
-for (const button of fullscreenButtons) button.addEventListener("focusin", showCallBar);
+for (const button of stageButtons) button.addEventListener("focusin", showCallBar);
 for (const menu of callBar.querySelectorAll("[popover]")) menu.addEventListener("toggle", showCallBar);
 
 function controls(active) {

@@ -48,7 +48,7 @@ test("keeps the dock and chat accessible in a narrow touch call", async ({ peers
   await expect(guest.getByRole("log")).toContainText("Message from a narrow phone");
 });
 
-test("fits shared playback controls above the dock in landscape", async ({ peers: { host, guest } }) => {
+test("keeps the call dock below playback controls on small screens", async ({ peers: { host, guest } }) => {
   await guest.setViewportSize({ width: 667, height: 320 });
   await guest.clock.install();
   await mockYouTube(host);
@@ -58,10 +58,17 @@ test("fits shared playback controls above the dock in landscape", async ({ peers
 
   const stop = guest.getByRole("button", { name: "Stop watching" });
   await expect(stop).toBeVisible();
-  const controls = await guest.locator(".watch-controls").boundingBox();
-  const dock = await guest.locator(".call-dock").boundingBox();
-  expect(controls.y).toBeGreaterThanOrEqual(0);
-  expect(controls.y + controls.height).toBeLessThan(dock.y);
+  const stage = guest.locator("#video-stage");
+  for (const viewport of [{ width: 667, height: 320 }, { width: 320, height: 568 }]) {
+    await guest.setViewportSize(viewport);
+    await expect.poll(() => stage.evaluate(element => {
+      const { top, bottom } = element.getBoundingClientRect();
+      const bar = element.querySelector(".call-bar").getBoundingClientRect();
+      const controls = element.querySelector(".watch-controls").getBoundingClientRect();
+      return controls.top >= top && bar.top - controls.bottom >= 12 && bar.bottom <= bottom;
+    })).toBe(true);
+    await stop.click({ trial: true });
+  }
   await stop.click();
   await expect(guest.locator("#watch-panel")).toBeHidden();
   await guest.clock.fastForward(4000);

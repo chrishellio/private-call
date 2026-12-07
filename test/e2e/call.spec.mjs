@@ -1,8 +1,28 @@
 import { callStatus, changePeerState, connectPeers, drag, expect, mockSignaling, requestAdmission, startCall, test } from "./fixtures.mjs";
 
 test("copies an invite, admits a guest, exchanges video and chat, and keeps the invite on hang-up", async ({ peers: { host, guest } }) => {
+  await host.clock.install();
   await startCall(host);
   await expect(callStatus(host)).toHaveText("Waiting for participants…");
+  const soloLayoutFits = () => host.evaluate(() => {
+    const video = document.querySelector(".participant-local").getBoundingClientRect();
+    const controls = document.querySelector(".call-dock").getBoundingClientRect();
+    return video.height > 0 && controls.top - video.bottom >= 8;
+  });
+  const originalViewport = host.viewportSize();
+  for (const viewport of [{ width: 1280, height: 480 }, { width: 390, height: 420 }]) {
+    await host.setViewportSize(viewport);
+    await expect.poll(soloLayoutFits).toBe(true);
+  }
+  await host.setViewportSize(originalViewport);
+  const stage = host.locator("#video-stage");
+  const stageButtons = [host.locator("#fullscreen"), host.locator("#toggle-chat")];
+  await stage.dispatchEvent("pointermove");
+  await host.clock.fastForward(3600);
+  for (const button of stageButtons) await expect(button).toBeHidden();
+  await stage.dispatchEvent("pointermove");
+  for (const button of stageButtons) await expect(button).toBeVisible();
+
   await host.getByRole("button", { name: "Copy guest link" }).click();
   await expect(host.getByText("Link copied", { exact: true })).toBeVisible();
   const link = await host.evaluate(() => navigator.clipboard.readText());
@@ -14,6 +34,9 @@ test("copies an invite, admits a guest, exchanges video and chat, and keeps the 
   for (const page of [host, guest]) {
     await expect(callStatus(page)).toHaveText("2 people in the call");
     await expect(page.locator(".participant-remote video")).toHaveAttribute("data-ready", "");
+    for (const selector of ["#local", ".participant-remote video"]) {
+      await expect(page.locator(selector)).toHaveCSS("transform", "matrix(-1, 0, 0, 1, 0, 0)");
+    }
   }
 
   await host.getByRole("button", { name: "Mute", exact: true }).click();
@@ -209,7 +232,10 @@ test("reports connection statistics, attempts ICE recovery and keeps chat after 
   await host.clock.fastForward(31000);
   await expect(host.locator(".participant-remote")).toHaveCount(1);
   await expect(callStatus(host)).toHaveText("A participant’s video connection is unavailable.");
-  for (const page of [host, guest]) await page.getByRole("button", { name: "Chat", exact: true }).click();
+  for (const page of [host, guest]) {
+    await page.locator("#video-stage").dispatchEvent("pointermove");
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+  }
   await guest.getByRole("textbox", { name: "Message", exact: true }).fill("Chat still works");
   await guest.getByRole("button", { name: "Send message" }).click();
   await expect(host.getByRole("log")).toContainText("Chat still works");

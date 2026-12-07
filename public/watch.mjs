@@ -53,11 +53,6 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   const status = ui["watch-status"];
   const play = ui["watch-play"];
   const surface = ui["watch-surface"];
-  const settings = ui["watch-settings"];
-  const settingsButton = ui["watch-settings-open"];
-  const nativeSettings = ui["watch-native-settings"];
-  const settingsDone = ui["watch-settings-done"];
-  const speed = ui["watch-speed"];
   const retry = ui["watch-retry"];
   const dialog = ui["watch-dialog"];
   const input = ui["watch-url"];
@@ -76,11 +71,12 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   let lastCorrection = -Infinity;
   const seek = ui["watch-seek"];
   const volume = ui["watch-volume"];
+  const muteVideo = ui["watch-mute"];
+  let lastAudibleVolume = Number(volume.value);
   const seekNotice = ui["watch-seek-notice"];
   let timelineTimer;
   let noticeTimer;
   let syncTimer;
-  let controlsTimer;
   let syncRequestId = 0;
   const syncSent = new Map();
   const syncStatus = ui["watch-sync-status"];
@@ -88,36 +84,6 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   let resize;
   let tileLayer = 5;
   let draggingSeek = false;
-  const controls = panel.querySelector(".watch-controls");
-
-  function showControls() {
-    if (panel.hidden) return;
-    clearTimeout(controlsTimer);
-    controls.classList.remove("is-idle");
-    controls.inert = false;
-    panel.removeAttribute("data-controls-idle");
-    if (playerError) return;
-    controlsTimer = setTimeout(() => {
-      if ((controls.contains(document.activeElement) && document.activeElement.matches(":focus-visible")) || draggingSeek) {
-        showControls();
-        return;
-      }
-      controls.classList.add("is-idle");
-      controls.inert = true;
-      panel.setAttribute("data-controls-idle", "");
-    }, 3500);
-  }
-
-  stage.addEventListener("pointermove", event => {
-    const bounds = controls.getBoundingClientRect();
-    const margin = 48;
-    const nearControls = event.clientX >= bounds.left - margin && event.clientX <= bounds.right + margin &&
-      event.clientY >= bounds.top - margin && event.clientY <= bounds.bottom + margin;
-    if (nearControls) showControls();
-  });
-  stage.addEventListener("pointerdown", showControls);
-  stage.addEventListener("focusin", showControls);
-  document.addEventListener("keydown", showControls);
 
   function showTimeline(position) {
     ui["watch-elapsed"].textContent = formatTime(position);
@@ -142,9 +108,6 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   seek.onchange = () => {
     draggingSeek = false;
     if (state && ready) send({ type: "watch-command", action: "seek", id: state.id, position: Number(seek.value) });
-  };
-  volume.oninput = () => {
-    if (ready) usePlayer(() => player.setVolume(Number(volume.value)));
   };
 
   function setTileMinimized(button, minimized) {
@@ -257,19 +220,10 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     state = undefined;
     pendingPlayback = undefined;
     expectedPlayerState = undefined;
-    if (settings.matches(":popover-open")) settings.hidePopover();
-    setNativeControls(false);
-    settingsButton.hidden = true;
-    speed.replaceChildren();
-    speed.disabled = nativeSettings.disabled = true;
     disposePlayer();
     nextAutomaticRetry = 0;
     retry.hidden = true;
     playerError = undefined;
-    clearTimeout(controlsTimer);
-    controls.classList.remove("is-idle");
-    controls.inert = false;
-    panel.removeAttribute("data-controls-idle");
     syncSent.clear();
     syncStatus.textContent = "Synchronizing…";
     for (const tile of stage.querySelectorAll(".video-tiles > .participant")) {
@@ -341,13 +295,8 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   function syncPlayer(forceSeek) {
     const rate = state.rate ?? 1;
     const availableRates = player.getAvailablePlaybackRates?.();
-    const rates = Array.isArray(availableRates) && availableRates.length ? availableRates.map(String) : ["1"];
-    if (rates.join() !== Array.from(speed.options, option => option.value).join()) {
-      speed.replaceChildren(...rates.map(value => new Option(value + "×", value)));
-    }
-    const rateSupported = rates.includes(String(rate));
-    speed.value = String(rateSupported ? rate : player.getPlaybackRate?.() ?? 1);
-    speed.disabled = rates.length < 2;
+    const rates = Array.isArray(availableRates) && availableRates.length ? availableRates : [1];
+    const rateSupported = rates.includes(rate);
     if (rateSupported && player.getPlaybackRate?.() !== rate) player.setPlaybackRate?.(rate);
     const target = targetPosition();
     const drift = Math.abs(player.getCurrentTime() - target);
@@ -409,11 +358,9 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
       return;
     }
     panel.hidden = false;
-    settingsButton.hidden = false;
     stage.setAttribute("data-watching", "");
     onWatchModeChange(true);
     layoutTiles();
-    showControls();
     await loadPlayer();
   }
 
@@ -430,7 +377,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
       const YT = await loadYoutube();
       if (generation !== playerGeneration) return;
       const frame = document.createElement("iframe");
-      const params = new URLSearchParams({ enablejsapi: "1", origin: location.origin, playsinline: "1", controls: "1", disablekb: "1", fs: "0" });
+      const params = new URLSearchParams({ enablejsapi: "1", origin: location.origin, playsinline: "1", controls: "0", disablekb: "1", fs: "0" });
       frame.src = "https://www.youtube.com/embed/" + videoId + "?" + params;
       frame.title = "Shared YouTube video";
       frame.allow = "autoplay; encrypted-media";
@@ -477,7 +424,6 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   document.addEventListener("visibilitychange", requestSync);
 
   function initializePlayer() {
-    nativeSettings.disabled = false;
     player.setVolume(Number(volume.value));
     if (muted) player.mute();
     updateTimeline();
@@ -513,8 +459,6 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
 
   function failPlayer(message, reason, recover = false) {
     diagnostic("watch-player-failed", { reason });
-    setNativeControls(false);
-    speed.disabled = nativeSettings.disabled = true;
     const now = performance.now();
     if (recover && now >= nextAutomaticRetry) {
       nextAutomaticRetry = now + 60000;
@@ -528,7 +472,6 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     syncStatus.textContent = "Playback unavailable";
     updateTimeline();
     sync();
-    showControls();
   }
 
   retry.onclick = () => {
@@ -577,24 +520,17 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   }
   play.onclick = () => usePlayer(togglePlayback);
   surface.onclick = play.onclick;
-  function setNativeControls(open) {
-    stage.toggleAttribute("data-native-watch-controls", open);
-    settingsButton.hidden = open || !state;
-    settingsDone.hidden = ui["watch-settings-help"].hidden = !open;
-    surface.hidden = controls.hidden = open;
-    if (!open) showControls();
+  function applyVolume() {
+    const level = Number(volume.value);
+    if (level > 0) lastAudibleVolume = level;
+    muteVideo.setAttribute("aria-pressed", String(level === 0));
+    muteVideo.title = level === 0 ? "Unmute video" : "Mute video";
+    if (ready) usePlayer(() => player.setVolume(level));
   }
-  nativeSettings.onclick = () => {
-    settings.hidePopover();
-    setNativeControls(true);
-    settingsDone.focus();
-  };
-  settingsDone.onclick = () => {
-    setNativeControls(false);
-    settingsButton.focus();
-  };
-  speed.onchange = () => {
-    if (ready) send({ type: "watch-command", action: "rate", id: state.id, rate: Number(speed.value) });
+  volume.oninput = applyVolume;
+  muteVideo.onclick = () => {
+    volume.value = Number(volume.value) === 0 ? String(lastAudibleVolume) : "0";
+    applyVolume();
   };
   ui["watch-stop"].onclick = () => {
     if (state) send({ type: "watch-command", action: "stop", id: state.id });

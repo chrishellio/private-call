@@ -84,10 +84,19 @@
                   <path class="watch-icon-play" d="m8 5 11 7-11 7z" />
                   <path class="watch-icon-pause" d="M7 5h4v14H7zm6 0h4v14h-4z" />
                 </svg></button>
-              <label class="watch-volume">YouTube volume <input id="watch-volume" type="range" min="0" max="100"
-                  value="100" step="1"></label>
-              <button id="watch-retry" type="button" class="button-secondary" hidden>Retry my player</button>
+              <div class="watch-volume">
+                <button id="watch-mute" type="button" class="button-secondary device-icon"
+                  aria-label="Mute video" title="Mute video" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 9h4l5-4v14l-5-4H3z" />
+                    <path class="speaker-waves" d="M16 8a6 6 0 0 1 0 8 M19 5a10 10 0 0 1 0 14" />
+                    <path class="speaker-muted-mark" d="m16 9 5 6m0-6-5 6" />
+                  </svg>
+                </button>
+                <input id="watch-volume" type="range" min="0" max="100" step="1" value="100" aria-label="YouTube volume">
+              </div>
               <button id="watch-stop" type="button" class="button-secondary">Stop watching</button>
+              <button id="watch-retry" type="button" class="button-secondary" hidden>Retry my player</button>
             </div>
             <p id="watch-seek-notice" role="status"></p>
           </div>
@@ -150,7 +159,6 @@
         </div>
         <div id="join-requests" class="join-requests" role="region" aria-label="Join requests" hidden></div>
         <footer class="call-bar" aria-label="Call controls">
-          <p id="watch-settings-help" hidden>Tap or hover over the video, then use YouTube’s ⚙ for quality and subtitles.</p>
           <p id="notice" role="status"></p>
           <div class="call-dock">
             <div class="media-controls" aria-label="Audio and video controls">
@@ -181,15 +189,6 @@
               </div>
             </div>
             <button id="watch-open" type="button" class="button-secondary" hidden>Watch YouTube</button>
-            <button id="watch-settings-open" type="button" class="button-secondary"
-              popovertarget="watch-settings" hidden>YouTube settings</button>
-            <div id="watch-settings" class="device-popover" popover aria-label="YouTube settings">
-              <label>Playback speed for everyone
-                <select id="watch-speed" disabled></select>
-              </label>
-              <button id="watch-native-settings" type="button" class="button-secondary" disabled>Quality and subtitles</button>
-            </div>
-            <button id="watch-settings-done" type="button" class="button-secondary" hidden>Done</button>
             <button id="leave" class="button-danger" disabled hidden>Hang up</button>
           </div>
         </footer>
@@ -209,8 +208,8 @@
             </select></label>
           <label>Outgoing video
             <select id="quality">
-              <option value="4k">4K preferred</option>
-              <option value="low" selected>1080p · Low latency</option>
+              <option value="4k" selected>4K preferred</option>
+              <option value="low">1080p · Low latency</option>
             </select>
           </label>
         </div>

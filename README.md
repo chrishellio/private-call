@@ -35,7 +35,7 @@ Select **Preview devices** to check camera, microphone level, and speaker output
 
 Room links contain a random 192-bit identifier in the URL fragment. The client sends the identifier when opening its signaling socket. The Worker carries signaling and chat. Browsers exchange audio and video over a direct WebRTC connection. The room keeps participant and playback state in WebSocket attachments. The app has no call recording or persistent chat history. Connection diagnostics are kept locally in the browser and can be downloaded from the lobby.
 
-The room is capped at four participants because each browser sends a copy of its media to every other peer. The default 1080p profile is intended for lower latency, and 4K is available when supported by the device and connection. Shared playback depends on YouTube allowing embedding and on the browser's autoplay policy.
+The room is capped at four participants because each browser sends a copy of its media to every other peer. Outgoing video prefers 4K by default and falls back to a mode the camera supports. Choose the 1080p profile for lower latency. Shared playback depends on YouTube allowing embedding and on the browser's autoplay policy.
 
 ## Test locally
 
