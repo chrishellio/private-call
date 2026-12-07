@@ -2,9 +2,7 @@
 
 An invite-only video room for up to four people, with in-call chat and synchronized YouTube playback. A host creates a room and approves each guest. Guests join from a link without creating an account.
 
-![Two-person call with cameras off, call controls, and chat open](docs/call.png?raw=true)
-
-[Open the call screenshot](docs/call.png)
+[View a screenshot of a two-person call with chat open](docs/call.png).
 
 ## Run locally
 
