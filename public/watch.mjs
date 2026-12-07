@@ -1,3 +1,5 @@
+import { isVideoId } from "./signaling.mjs";
+
 export function youtubeVideoId(input) {
   let url;
   try { url = new URL(input); } catch { return null; }
@@ -9,7 +11,7 @@ export function youtubeVideoId(input) {
     if (page === "watch") id = url.searchParams.get("v");
     if (["shorts", "embed", "live"].includes(page)) id = segment;
   }
-  return typeof id === "string" && /^[\w-]{11}$/.test(id) ? id : null;
+  return isVideoId(id) ? id : null;
 }
 
 let youtubeApi;
@@ -45,14 +47,18 @@ function formatTime(seconds) {
   return minutes + ":" + String(whole % 60).padStart(2, "0");
 }
 
-export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange = () => {}) {
+export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange = () => {}, diagnostic = () => {}) {
   const panel = ui["watch-panel"];
   const container = ui["watch-player"];
   const status = ui["watch-status"];
   const play = ui["watch-play"];
   const surface = ui["watch-surface"];
-  const quality = ui["watch-quality"];
-  const qualityHelp = ui["watch-quality-help"];
+  const settings = ui["watch-settings"];
+  const settingsButton = ui["watch-settings-open"];
+  const nativeSettings = ui["watch-native-settings"];
+  const settingsDone = ui["watch-settings-done"];
+  const speed = ui["watch-speed"];
+  const retry = ui["watch-retry"];
   const dialog = ui["watch-dialog"];
   const input = ui["watch-url"];
   let state;
@@ -64,6 +70,10 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
   let blocked;
   let pendingPlayback;
   let expectedPlayerState;
+  let playerGeneration = 0;
+  let nextAutomaticRetry = 0;
+  let bufferingSince;
+  let lastCorrection = -Infinity;
   const seek = ui["watch-seek"];
   const volume = ui["watch-volume"];
   const seekNotice = ui["watch-seek-notice"];
@@ -88,8 +98,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     panel.removeAttribute("data-controls-idle");
     if (playerError) return;
     controlsTimer = setTimeout(() => {
-      if (panel.hasAttribute("data-quality-controls") ||
-          (controls.contains(document.activeElement) && document.activeElement.matches(":focus-visible")) || draggingSeek) {
+      if ((controls.contains(document.activeElement) && document.activeElement.matches(":focus-visible")) || draggingSeek) {
         showControls();
         return;
       }
@@ -135,7 +144,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     if (state && ready) send({ type: "watch-command", action: "seek", id: state.id, position: Number(seek.value) });
   };
   volume.oninput = () => {
-    if (ready) player.setVolume(Number(volume.value));
+    if (ready) usePlayer(() => player.setVolume(Number(volume.value)));
   };
 
   function setTileMinimized(button, minimized) {
@@ -248,12 +257,15 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     state = undefined;
     pendingPlayback = undefined;
     expectedPlayerState = undefined;
-    setQualityControls(false);
-    ready = blocked = false;
+    if (settings.matches(":popover-open")) settings.hidePopover();
+    setNativeControls(false);
+    settingsButton.hidden = true;
+    speed.replaceChildren();
+    speed.disabled = nativeSettings.disabled = true;
+    disposePlayer();
+    nextAutomaticRetry = 0;
+    retry.hidden = true;
     playerError = undefined;
-    clearTimeout(playerReadyTimer);
-    clearInterval(timelineTimer);
-    clearInterval(syncTimer);
     clearTimeout(controlsTimer);
     controls.classList.remove("is-idle");
     controls.inert = false;
@@ -267,10 +279,7 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     clearTimeout(noticeTimer);
     seekNotice.textContent = "";
     draggingSeek = false;
-    player?.destroy();
     updateTimeline();
-    player = undefined;
-    container.replaceChildren();
     panel.hidden = true;
     stage.removeAttribute("data-watching");
     if (wasWatching) onWatchModeChange(false);
@@ -280,8 +289,35 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     if (dialog.open) dialog.close();
   }
 
+  function disposePlayer() {
+    playerGeneration++;
+    ready = blocked = false;
+    expectedPlayerState = undefined;
+    bufferingSince = undefined;
+    lastCorrection = -Infinity;
+    clearTimeout(playerReadyTimer);
+    clearInterval(timelineTimer);
+    clearInterval(syncTimer);
+    const previous = player;
+    player = undefined;
+    try {
+      previous?.destroy();
+    } catch {
+      diagnostic("watch-player-dispose-failed");
+    }
+    container.replaceChildren();
+  }
+
+  function usePlayer(operation) {
+    try {
+      operation();
+    } catch {
+      failPlayer("Your YouTube player stopped responding.", "api", true);
+    }
+  }
+
   function targetPosition() {
-    return state.position + (state.playing ? (performance.now() - state.receivedAt) / 1000 : 0);
+    return state.position + (state.playing ? (performance.now() - state.receivedAt) / 1000 * (state.rate ?? 1) : 0);
   }
 
   function updatePlayButton() {
@@ -299,14 +335,45 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     play.disabled = !ready;
     updatePlayButton();
     if (!ready) return;
+    usePlayer(() => syncPlayer(forceSeek));
+  }
+
+  function syncPlayer(forceSeek) {
+    const rate = state.rate ?? 1;
+    const availableRates = player.getAvailablePlaybackRates?.();
+    const rates = Array.isArray(availableRates) && availableRates.length ? availableRates.map(String) : ["1"];
+    if (rates.join() !== Array.from(speed.options, option => option.value).join()) {
+      speed.replaceChildren(...rates.map(value => new Option(value + "×", value)));
+    }
+    const rateSupported = rates.includes(String(rate));
+    speed.value = String(rateSupported ? rate : player.getPlaybackRate?.() ?? 1);
+    speed.disabled = rates.length < 2;
+    if (rateSupported && player.getPlaybackRate?.() !== rate) player.setPlaybackRate?.(rate);
     const target = targetPosition();
     const drift = Math.abs(player.getCurrentTime() - target);
-    syncStatus.textContent = blocked ? "Playback needs a click" : drift > 1.5 ? "Synchronizing…" : "In sync";
-    if (forceSeek || drift > 1.5) player.seekTo(target, true);
-    if (state.playing && player.getPlayerState() !== 1 && !blocked) {
+    syncStatus.textContent = blocked ? "Playback needs a click"
+      : !rateSupported ? "Shared playback speed unavailable here"
+      : drift > 1.5 ? "Synchronizing…" : "In sync";
+    const playerState = player.getPlayerState();
+    const buffering = state.playing && playerState === 3 && !blocked;
+    const now = performance.now();
+    if (buffering && !document.hidden) {
+      bufferingSince ??= now;
+      if (now - bufferingSince >= 15000) {
+        failPlayer("Your YouTube player is stuck buffering.", "buffering", true);
+        return;
+      }
+    } else {
+      bufferingSince = undefined;
+    }
+    if (forceSeek || (!buffering && !blocked && drift > 1.5 && now - lastCorrection >= 3000)) {
+      lastCorrection = now;
+      player.seekTo(target, true);
+    }
+    if (state.playing && playerState !== 1 && !buffering && !blocked) {
       expectedPlayerState = 1;
       player.playVideo();
-    } else if (!state.playing && player.getPlayerState() === 1) {
+    } else if (!state.playing && (playerState === 1 || playerState === 3)) {
       expectedPlayerState = 2;
       player.pauseVideo();
     }
@@ -342,94 +409,132 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
       return;
     }
     panel.hidden = false;
+    settingsButton.hidden = false;
     stage.setAttribute("data-watching", "");
     onWatchModeChange(true);
     layoutTiles();
     showControls();
-    status.textContent = "Loading YouTube…";
+    await loadPlayer();
+  }
+
+  async function loadPlayer(message = "Loading YouTube…") {
+    disposePlayer();
+    const generation = playerGeneration;
+    const { videoId } = state;
+    playerError = undefined;
+    retry.hidden = true;
+    status.textContent = message;
+    syncStatus.textContent = "Synchronizing…";
     sync();
     try {
       const YT = await loadYoutube();
-      if (state?.id !== next.id) return;
+      if (generation !== playerGeneration) return;
       const frame = document.createElement("iframe");
       const params = new URLSearchParams({ enablejsapi: "1", origin: location.origin, playsinline: "1", controls: "1", disablekb: "1", fs: "0" });
-      frame.src = "https://www.youtube.com/embed/" + next.videoId + "?" + params;
+      frame.src = "https://www.youtube.com/embed/" + videoId + "?" + params;
       frame.title = "Shared YouTube video";
       frame.allow = "autoplay; encrypted-media";
       frame.referrerPolicy = "strict-origin-when-cross-origin";
       container.replaceChildren(frame);
       playerReadyTimer = setTimeout(() => {
-        if (state?.id === next.id) failPlayer("YouTube took too long to load. Try sharing the link again.");
+        if (generation === playerGeneration) failPlayer("YouTube took too long to load.", "timeout");
       }, 12000);
       player = new YT.Player(frame, { events: {
         onReady() {
-          if (state?.id !== next.id || playerError) return;
+          if (generation !== playerGeneration || ready) return;
           clearTimeout(playerReadyTimer);
           ready = true;
-          player.setVolume(Number(volume.value));
-          if (muted) player.mute();
-          updateTimeline();
-          timelineTimer = setInterval(() => {
-            updateTimeline();
-            if (state) sync();
-          }, 1000);
-          syncTimer = setInterval(() => {
-            if (!state) return;
-            const requestId = ++syncRequestId;
-            syncSent.set(requestId, performance.now());
-            if (!send({ type: "watch-sync", requestId })) syncSent.delete(requestId);
-            if (syncSent.size > 8) syncSent.delete(syncSent.keys().next().value);
-          }, 2000);
-          status.textContent = "";
-          sync();
+          usePlayer(() => initializePlayer());
         },
         onAutoplayBlocked() {
-          if (state?.id !== next.id || !state.playing) return;
+          if (generation !== playerGeneration || !state.playing) return;
           blocked = true;
           updatePlayButton();
           status.textContent = "Your browser requires a click to play this video.";
         },
         onStateChange(event) {
-          if (state?.id !== next.id || !ready) return;
-          if (event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.PAUSED) {
-            const playing = event.data === YT.PlayerState.PLAYING;
-            if (event.data === expectedPlayerState) {
-              expectedPlayerState = undefined;
-              if (state.playing !== playing) sync();
-            } else if (state.playing !== playing) {
-              requestPlayback(playing ? "play" : "pause", true);
-            }
-          }
-          if (event.data === YT.PlayerState.PLAYING) {
-            blocked = false;
-            status.textContent = "";
-            updatePlayButton();
-          } else if (event.data === YT.PlayerState.ENDED && state.playing) {
-            send({ type: "watch-command", action: "ended", id: state.id, revision: state.revision });
-          }
+          if (generation !== playerGeneration || !ready) return;
+          usePlayer(() => handlePlayerState(event.data, YT.PlayerState));
         },
-        onError() {
-          if (state?.id !== next.id) return;
-          failPlayer("This video can’t play here. Try a different YouTube link.");
+        onError(event) {
+          if (generation !== playerGeneration) return;
+          failPlayer("This video can’t play here. Try a different YouTube link.", event?.data, event?.data === 5);
         },
       }});
     } catch {
-      if (state?.id === next.id) failPlayer("YouTube couldn’t load. Try sharing the link again.");
+      if (generation === playerGeneration) failPlayer("YouTube couldn’t load.", "load");
     }
   }
 
-  function failPlayer(message) {
+  function requestSync() {
+    if (!state || document.hidden) return;
+    const requestId = ++syncRequestId;
+    syncSent.set(requestId, performance.now());
+    if (!send({ type: "watch-sync", requestId })) syncSent.delete(requestId);
+    if (syncSent.size > 8) syncSent.delete(syncSent.keys().next().value);
+  }
+
+  document.addEventListener("visibilitychange", requestSync);
+
+  function initializePlayer() {
+    nativeSettings.disabled = false;
+    player.setVolume(Number(volume.value));
+    if (muted) player.mute();
+    updateTimeline();
+    timelineTimer = setInterval(() => {
+      if (ready) usePlayer(updateTimeline);
+      if (state) sync();
+    }, 1000);
+    syncTimer = setInterval(() => {
+      if (state?.playing) requestSync();
+    }, 10_000);
+    status.textContent = "";
+    sync(true);
+  }
+
+  function handlePlayerState(playerState, states) {
+    if (playerState === states.PLAYING || playerState === states.PAUSED) {
+      const playing = playerState === states.PLAYING;
+      if (playerState === expectedPlayerState) {
+        expectedPlayerState = undefined;
+        if (state.playing !== playing) return sync();
+      } else if (state.playing !== playing) {
+        requestPlayback(playing ? "play" : "pause", true);
+      }
+    }
+    if (playerState === states.PLAYING) {
+      blocked = false;
+      status.textContent = "";
+      updatePlayButton();
+    } else if (playerState === states.ENDED && state.playing) {
+      send({ type: "watch-command", action: "ended", id: state.id, revision: state.revision });
+    }
+  }
+
+  function failPlayer(message, reason, recover = false) {
+    diagnostic("watch-player-failed", { reason });
+    setNativeControls(false);
+    speed.disabled = nativeSettings.disabled = true;
+    const now = performance.now();
+    if (recover && now >= nextAutomaticRetry) {
+      nextAutomaticRetry = now + 60000;
+      loadPlayer("Reconnecting your YouTube player…");
+      return;
+    }
+    disposePlayer();
     playerError = message;
-    ready = blocked = false;
-    clearTimeout(playerReadyTimer);
-    clearInterval(timelineTimer);
-    clearInterval(syncTimer);
+    retry.hidden = false;
     status.textContent = playerError;
     syncStatus.textContent = "Playback unavailable";
     updateTimeline();
     sync();
     showControls();
   }
+
+  retry.onclick = () => {
+    nextAutomaticRetry = 0;
+    loadPlayer();
+  };
 
   input.oninput = () => input.setCustomValidity("");
   ui["watch-open"].onclick = () => dialog.showModal();
@@ -470,25 +575,36 @@ export function createWatch(ui, stage, send, openFullscreen, onWatchModeChange =
     }
     requestPlayback(state.playing ? "pause" : "play");
   }
-  play.onclick = togglePlayback;
-  surface.onclick = togglePlayback;
-  function setQualityControls(open) {
-    panel.toggleAttribute("data-quality-controls", open);
-    quality.setAttribute("aria-pressed", String(open));
-    quality.textContent = open ? "Done" : "Quality";
-    qualityHelp.hidden = !open;
-    if (open) showControls();
+  play.onclick = () => usePlayer(togglePlayback);
+  surface.onclick = play.onclick;
+  function setNativeControls(open) {
+    stage.toggleAttribute("data-native-watch-controls", open);
+    settingsButton.hidden = open || !state;
+    settingsDone.hidden = ui["watch-settings-help"].hidden = !open;
+    surface.hidden = controls.hidden = open;
+    if (!open) showControls();
   }
-  quality.onclick = () => setQualityControls(!panel.hasAttribute("data-quality-controls"));
+  nativeSettings.onclick = () => {
+    settings.hidePopover();
+    setNativeControls(true);
+    settingsDone.focus();
+  };
+  settingsDone.onclick = () => {
+    setNativeControls(false);
+    settingsButton.focus();
+  };
+  speed.onchange = () => {
+    if (ready) send({ type: "watch-command", action: "rate", id: state.id, rate: Number(speed.value) });
+  };
   ui["watch-stop"].onclick = () => {
     if (state) send({ type: "watch-command", action: "stop", id: state.id });
   };
   function setMuted(value) {
     muted = value;
-    if (ready) {
+    if (ready) usePlayer(() => {
       if (muted) player.mute();
       else player.unMute();
-    }
+    });
   }
   return { receive, reset, setMuted, layoutTiles };
 }

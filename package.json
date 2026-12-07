@@ -4,7 +4,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "check": "node --check worker.mjs && node --check public/call.mjs && node --check public/watch.mjs && node --check public/diagnostics.mjs",
+    "check": "node --check worker.mjs && node --check public/call.mjs && node --check public/chat.mjs && node --check public/media-devices.mjs && node --check public/signaling.mjs && node --check public/watch.mjs && node --check public/diagnostics.mjs",
+    "lint": "oxlint --deny-warnings worker.mjs playwright.config.mjs public test",
     "test": "node --test test/*.test.mjs",
     "build": "wrangler deploy --dry-run --outdir dist",
     "test:e2e": "playwright test",
@@ -15,6 +16,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.2",
     "c8": "^12.0.0",
+    "oxlint": "^1.96.0",
     "wrangler": "^4.171.0"
   },
   "description": "Invite-only WebRTC calls with synchronized YouTube playback.",

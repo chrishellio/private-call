@@ -1,4 +1,7 @@
+import { createChat } from "./chat.mjs";
 import { createDiagnostics } from "./diagnostics.mjs";
+import { capture, mediaError, preferWidescreen, refreshDeviceMenus, videoProfiles } from "./media-devices.mjs";
+import { readServerSignal } from "./signaling.mjs";
 import { createWatch } from "./watch.mjs";
 
 const ui = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
@@ -27,11 +30,8 @@ let devicesReady = false;
 let incomingMuted = false;
 window.addEventListener("online", () => diagnostic("browser-online"));
 window.addEventListener("offline", () => diagnostic("browser-offline"));
-const videoProfiles = {
-  "4k": { width: 3840, height: 2160, maxBitrate: 24000000 },
-  low: { width: 1920, height: 1080, maxBitrate: 4500000 },
-};
 const videoStage = ui["video-stage"];
+const watchVideoMaxBitrate = 1_500_000;
 async function setWatchVideoMode(enabled) {
   const session = call;
   if (!session) return;
@@ -48,13 +48,14 @@ async function setWatchVideoMode(enabled) {
     } else {
       await preferWidescreen(track, videoProfiles[session.quality]);
     }
-    if (call === session) configureOutgoingVideo(session);
   } catch {
     if (call === session) {
       ui.notice.textContent = enabled
         ? "Couldn’t limit the camera to 1080p at 30 fps for shared video."
         : "Couldn’t restore the selected camera quality.";
     }
+  } finally {
+    if (call === session) configureOutgoingVideo(session);
   }
 }
 
@@ -64,6 +65,7 @@ const watch = createWatch(
   command => !!call?.admitted && send(call, command),
   () => ui.fullscreen.click(),
   setWatchVideoMode,
+  diagnostic,
 );
 const canSelectSpeaker = typeof ui.remote.setSinkId === "function";
 if (!canSelectSpeaker) {
@@ -94,67 +96,20 @@ ui["host-forget"].onclick = () => {
   ui["host-message"].textContent = "Host access removed from this browser.";
 };
 
-function deviceConstraint(deviceId) {
-  return deviceId ? { deviceId: { exact: deviceId } } : true;
-}
-
-async function preferWidescreen(track, profile) {
-  const capabilities = track.getCapabilities?.();
-  const native = capabilities?.resizeMode?.includes("none") ? { exact: "none" } : undefined;
-  const cameraSettings = { frameRate: { ideal: 30, max: 30 } };
-  if (native) cameraSettings.resizeMode = native;
-
-  for (const [width, height] of [[3840, 2160], [2560, 1440], [1920, 1080], [1280, 720], [640, 360]]) {
-    if (width > profile.width) continue;
-    if (width > capabilities?.width?.max || height > capabilities?.height?.max) continue;
-    try {
-      await track.applyConstraints({ ...cameraSettings, width: { exact: width }, height: { exact: height } });
-      const actual = track.getSettings();
-      if (actual.width === width && actual.height === height) return;
-    } catch (error) {
-      if (error.name !== "OverconstrainedError") throw error;
-    }
-  }
-
-  // A camera with no usable widescreen mode can still keep its full picture.
-  const width = { ideal: profile.width };
-  const height = { ideal: profile.height };
-  if (profile === videoProfiles.low) {
-    width.max = profile.width;
-    height.max = profile.height;
-  }
-  await track.applyConstraints({ ...cameraSettings, width, height });
-}
-
-async function capture(inputs, profile) {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new DOMException("Media capture unavailable", "NotSupportedError");
-  }
-  const requested = Object.fromEntries(Object.entries(inputs)
-    .map(([kind, deviceId]) => [kind, deviceConstraint(deviceId)]));
-  const stream = await navigator.mediaDevices.getUserMedia(requested);
-  const video = stream.getVideoTracks()[0];
-  const audio = stream.getAudioTracks()[0];
-  // Camera mode and audio processing are preferences after device selection.
-  await Promise.allSettled([
-    video && preferWidescreen(video, profile),
-    audio?.applyConstraints({ echoCancellation: { ideal: true }, noiseSuppression: { ideal: true } }),
-  ]);
-  return stream;
-}
-
 function configureOutgoingVideo(session) {
   const profile = videoProfiles[session.quality];
   const participantCount = session.links.size + 1;
   const groupCall = participantCount > 2;
-  const maxBitrate = groupCall ? Math.min(profile.maxBitrate, 10000000) : profile.maxBitrate;
+  const callMaxBitrate = groupCall ? Math.min(profile.maxBitrate, 10_000_000) : profile.maxBitrate;
+  const maxBitrate = videoStage.hasAttribute("data-watching")
+    ? Math.min(callMaxBitrate, watchVideoMaxBitrate) : callMaxBitrate;
   const { width = 0, height = 0 } = session.local.getVideoTracks()[0].getSettings();
   const scale = groupCall
     ? Math.max(1, width > height ? width / 1920 : width / 1080, width > height ? height / 1080 : height / 1920)
     : 1;
   for (const link of session.links.values()) {
     link.videoSettings = (link.videoSettings ?? Promise.resolve()).then(async () => {
-      if (call !== session || !session.links.has(link.id)) return;
+      if (call !== session || session.links.get(link.id) !== link) return;
       const sender = link.senders.video;
       const parameters = sender.getParameters();
       const encoding = parameters.encodings?.[0];
@@ -168,8 +123,8 @@ function configureOutgoingVideo(session) {
 
 const deviceFields = document.querySelector(".device-fields");
 const deviceLabels = ["video", "audio", "speaker", "quality"].map(id => ui[id].closest("label"));
-const devicePopovers = ["audio-settings", "speaker-settings", "video-settings"].map(id => ui[id]);
-function positionDevicePopover(trigger, menu) {
+const callPopovers = ["audio-settings", "speaker-settings", "video-settings", "watch-settings"].map(id => ui[id]);
+function positionCallPopover(trigger, menu) {
   if (!menu.matches(":popover-open")) return;
   const anchor = trigger.getBoundingClientRect();
   const margin = 12;
@@ -190,22 +145,22 @@ function positionDevicePopover(trigger, menu) {
   menu.style.top = `${top}px`;
   menu.style.setProperty("--popover-arrow-x", `${Math.max(12, Math.min(width - 12, anchor.left + anchor.width / 2 - left))}px`);
 }
-for (const menu of devicePopovers) {
+for (const menu of callPopovers) {
   const trigger = document.querySelector(`[popovertarget="${menu.id}"]`);
   menu.addEventListener("toggle", () => {
-    if (menu.matches(":popover-open")) requestAnimationFrame(() => positionDevicePopover(trigger, menu));
+    if (menu.matches(":popover-open")) requestAnimationFrame(() => positionCallPopover(trigger, menu));
   });
 }
-function repositionOpenDevicePopovers() {
-  for (const menu of devicePopovers) {
+function repositionOpenCallPopovers() {
+  for (const menu of callPopovers) {
     if (menu.matches(":popover-open")) {
       const trigger = document.querySelector(`[popovertarget="${menu.id}"]`);
-      positionDevicePopover(trigger, menu);
+      positionCallPopover(trigger, menu);
     }
   }
 }
-window.addEventListener("resize", repositionOpenDevicePopovers);
-window.addEventListener("scroll", repositionOpenDevicePopovers, true);
+window.addEventListener("resize", repositionOpenCallPopovers);
+window.addEventListener("scroll", repositionOpenCallPopovers, true);
 const callBar = document.querySelector(".call-bar");
 const touchLayout = matchMedia("(max-width: 850px) and (pointer: coarse)");
 const callBarObserver = new ResizeObserver(() => {
@@ -217,10 +172,14 @@ const fullscreenButtons = [ui.fullscreen, ui["exit-fullscreen"]];
 
 function setControlsIdle(idle) {
   callBar.classList.toggle("is-idle", idle);
+  videoStage.toggleAttribute("data-call-controls-idle", idle);
   callBar.inert = idle;
   for (const button of fullscreenButtons) {
-    button.classList.toggle("is-idle", idle);
-    button.inert = idle;
+    const keepVisible = button === ui.fullscreen &&
+      videoStage.matches("[data-watching]:not(:fullscreen, [data-expanded])");
+    const buttonIdle = idle && !keepVisible;
+    button.classList.toggle("is-idle", buttonIdle);
+    button.inert = buttonIdle;
   }
 }
 
@@ -228,10 +187,13 @@ function showCallBar() {
   if (!call) return;
   clearTimeout(controlsTimer);
   setControlsIdle(false);
-  if (touchLayout.matches && !videoStage.hasAttribute("data-watching")) return;
+  if (videoStage.hasAttribute("data-native-watch-controls") ||
+      touchLayout.matches && !videoStage.matches(":fullscreen, [data-expanded], [data-watching]")) return;
   controlsTimer = setTimeout(() => {
-    if (document.activeElement?.matches(":focus-visible") && callBar.contains(document.activeElement) ||
-        fullscreenButtons.includes(document.activeElement) && document.activeElement.matches(":focus-visible") ||
+    const focused = document.activeElement;
+    if (focused?.matches(":focus-visible") &&
+        (callBar.contains(focused) || fullscreenButtons.includes(focused) ||
+          focused.matches(".video-tiles :is(button, .watch-tile-resize)")) ||
         ui["watch-dialog"].open || [...callBar.querySelectorAll("[popover]")].some(menu => menu.matches(":popover-open"))) {
       showCallBar();
       return;
@@ -278,47 +240,8 @@ function videoControls(enabled) {
 }
 
 async function listDevices() {
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  for (const [kind, type] of [["video", "videoinput"], ["audio", "audioinput"]]) {
-    const menu = ui[kind];
-    const selected = menu.value;
-    const options = devices.filter(device => device.kind === type &&
-      device.deviceId && device.deviceId !== "default");
-    menu.replaceChildren(new Option("System default", ""), ...options.map((device, index) =>
-      new Option(device.label || `Device ${index + 1}`, device.deviceId)));
-    if (options.some(device => device.deviceId === selected)) menu.value = selected;
-  }
-  if (canSelectSpeaker) {
-    const outputs = devices.filter(device => device.kind === "audiooutput" &&
-      device.deviceId && device.deviceId !== "default");
-    const active = ui.remote.sinkId;
-    ui.speaker.replaceChildren(new Option("System default", ""), ...outputs.map((device, index) =>
-      new Option(device.label || `Speaker ${index + 1}`, device.deviceId)));
-    if (active && !outputs.some(device => device.deviceId === active)) {
-      ui.speaker.add(new Option("Previous speaker (unavailable)", active));
-    }
-    ui.speaker.value = active || "";
-    ui.speaker.disabled = ui.speaker.options.length < 2;
-  }
+  await refreshDeviceMenus(ui, canSelectSpeaker);
   devicesReady = true;
-}
-
-function mediaError(error, subject) {
-  switch (error.name) {
-    case "NotSupportedError":
-      return window.isSecureContext
-        ? "This browser does not support camera and microphone access."
-        : "Open this call over HTTPS or localhost to use your camera and microphone.";
-    case "NotAllowedError":
-      return `Allow ${subject} access in your browser, then try again.`;
-    case "NotFoundError":
-    case "OverconstrainedError":
-      return `Your browser couldn’t find the selected ${subject}. Refresh devices or choose System default.`;
-    case "NotReadableError":
-      return `Your browser couldn’t open the ${subject}. Check whether another app is using it.`;
-    default:
-      return `Your browser couldn’t use the ${subject}. Try another device.`;
-  }
 }
 
 function stopPreview() {
@@ -459,15 +382,14 @@ function end(session, status) {
   ui["copy-status"].textContent = "";
   updateParticipant("friend", "Friend", {});
   updateParticipant("local", "You", {});
-  setChatOpen(false);
-  ui["chat-log"].replaceChildren();
-  ui["chat-form"].reset();
-  updateChatComposer(false, "Join the call to chat");
+  chat.reset();
   ui["join-requests"].replaceChildren();
   ui["join-requests"].hidden = true;
   delete videoStage.dataset.peer;
   delete videoStage.dataset.count;
   clearTimeout(session.timeout);
+  clearTimeout(session.reconnectTimer);
+  clearInterval(session.heartbeat);
   session.finishIceRequest?.();
   clearInterval(session.stats);
   if (session.admitted) send(session, { type: "leave" });
@@ -510,8 +432,14 @@ ui.local.addEventListener("resize", () => {
 
 function send(session, message) {
   if (session.socket?.readyState !== WebSocket.OPEN) return false;
-  session.socket.send(JSON.stringify(message));
-  return true;
+  if (session.reconnectUntil && message.type !== "resume") return false;
+  try {
+    session.socket.send(JSON.stringify(message));
+    return true;
+  } catch {
+    if (session.resumeToken && call === session) reconnectSignaling(session);
+    return false;
+  }
 }
 
 function initials(name) {
@@ -522,14 +450,17 @@ function updateGallery(session) {
   const links = [...session.links.values()];
   videoStage.dataset.count = String(links.length + 1);
   videoStage.toggleAttribute("data-peer", links.length > 0);
-  updateChatComposer(Boolean(session.admitted));
-  if (!session.admitted) {
+  chat.setComposerEnabled(session.admitted && !session.reconnectUntil, "Waiting for the call connection…");
+  if (session.reconnectUntil) {
+    ui.status.textContent = "Call connection interrupted. Reconnecting…";
+  } else if (!session.admitted) {
     ui.status.textContent = "Waiting for the host to admit you…";
   } else if (!links.length) {
     ui.ping.textContent = ui.outgoing.textContent = "";
     ui.status.textContent = "Waiting for participants…";
   } else if (links.some(link => ["disconnected", "failed"].includes(link.peer.connectionState))) {
-    ui.status.textContent = "Reconnecting…";
+    ui.status.textContent = links.some(link => link.recovering)
+      ? "Reconnecting…" : "A participant’s video connection is unavailable.";
   } else if (links.every(link => link.peer.connectionState === "connected")) {
     ui.status.textContent = (links.length + 1) + " people in the call";
   } else {
@@ -577,18 +508,36 @@ function processSignal(link, message) {
   link.pending = link.pending.then(() => {
     if (call === link.session && link.session.links.get(link.id) === link) return signal(link, message);
   }).catch(() => {
-    if (call === link.session && link.session.links.has(link.id)) {
+    if (call === link.session && link.session.links.get(link.id) === link && !link.session.reconnectUntil) {
       ui.notice.textContent = "A participant’s connection could not be established.";
     }
   });
 }
 
-function addParticipant(session, id, offerer) {
-  // Signaling can be replayed during reconnects. Keep one tile and one peer
-  // connection per server participant ID so a repeated join cannot leave a ghost tile.
-  const existing = session.links.get(id);
-  if (existing) return existing;
+function recoverPeer(link) {
+  const { session, peer, id } = link;
+  if (link.recovering || !["disconnected", "failed"].includes(peer.connectionState)) return;
+  link.recovering = true;
+  const retry = () => {
+    if (session.links.get(id) !== link) return;
+    if (!session.reconnectUntil) {
+      diagnostic("ice-restart-requested", { offerer: !!link.offerer });
+      if (link.offerer) processSignal(link, { type: "restart-request" });
+      else send(session, { type: "restart-request", to: id });
+    }
+    link.restartTimer = setTimeout(retry, 8000);
+  };
+  link.restartTimer = setTimeout(retry, peer.connectionState === "failed" ? 0 : 2000);
+  link.recoveryTimer = setTimeout(() => {
+    if (call !== session || session.links.get(id) !== link) return;
+    clearTimeout(link.restartTimer);
+    link.recovering = false;
+    diagnostic("peer-recovery-timeout");
+    updateGallery(session);
+  }, 30_000);
+}
 
+function addParticipant(session, id, offerer) {
   const tile = ui["remote-panel"].cloneNode(true);
   const nodes = Object.fromEntries([...tile.querySelectorAll("[id]")].map(node => [node.id, node]));
   tile.removeAttribute("id");
@@ -633,7 +582,7 @@ function addParticipant(session, id, offerer) {
     link.senders[track.kind] = peer.addTrack(track, session.local);
   }
   peer.ontrack = event => {
-    if (!session.links.has(id)) return;
+    if (session.links.get(id) !== link) return;
     video.srcObject = event.streams[0];
     video.play().catch(() => {
       if (call === session) {
@@ -643,10 +592,10 @@ function addParticipant(session, id, offerer) {
     });
   };
   peer.onicecandidate = event => {
-    if (event.candidate && session.links.has(id)) send(session, { to: id, candidate: event.candidate });
+    if (event.candidate && session.links.get(id) === link) send(session, { to: id, candidate: event.candidate });
   };
   peer.onconnectionstatechange = () => {
-    if (!session.links.has(id)) return;
+    if (session.links.get(id) !== link) return;
     diagnostic("peer-state", { state: peer.connectionState, ice: peer.iceConnectionState });
     if (peer.connectionState === "closed") {
       removeParticipant(session, id);
@@ -656,22 +605,7 @@ function addParticipant(session, id, offerer) {
       clearTimeout(link.recoveryTimer);
       link.recovering = false;
       configureOutgoingVideo(session);
-    } else if (["disconnected", "failed"].includes(peer.connectionState) && !link.recovering) {
-      link.recovering = true;
-      link.recoveryTimer = setTimeout(() => {
-        if (call === session && session.links.get(id) === link) {
-          diagnostic("peer-recovery-timeout");
-          removeParticipant(session, id);
-        }
-      }, 30000);
-      link.restartTimer = setTimeout(() => {
-        if (!session.links.has(id)) return;
-        diagnostic("ice-restart-requested", { offerer: !!link.offerer });
-        const restart = { type: "restart-request" };
-        if (link.offerer) processSignal(link, restart);
-        else send(session, { ...restart, to: id });
-      }, peer.connectionState === "failed" ? 0 : 2000);
-    }
+    } else recoverPeer(link);
     updateGallery(session);
   };
   updateGallery(session);
@@ -692,7 +626,7 @@ async function replaceOutgoingTrack(session, kind, previous, replacement) {
         await sender.replaceTrack(replacement);
         updated.push(sender);
       } catch (error) {
-        if (session.links.has(link.id)) throw error;
+        if (session.links.get(link.id) === link) throw error;
       }
     }
   } catch (error) {
@@ -715,7 +649,7 @@ async function signal(link, message) {
       }
     }
   }
-  const reply = payload => send(link.session, { ...payload, to: link.id });
+  const reply = payload => session.links.get(link.id) === link && send(session, { ...payload, to: link.id });
   if (message.type === "offer-now" || message.type === "restart-request") {
     const restart = message.type === "restart-request";
     if (restart && (!link.offerer || link.restarting || peer.signalingState !== "stable")) return;
@@ -743,7 +677,7 @@ async function stats(session) {
     const link = session.links.values().next().value;
     if (!link) return;
     const reports = await link.peer.getStats();
-    if (call !== session || !session.links.has(link.id)) return;
+    if (call !== session || session.links.get(link.id) !== link) return;
     const entries = [...reports.values()];
     const transport = entries.find(report => report.type === "transport" && report.selectedCandidatePairId);
     const pair = transport ? reports.get(transport.selectedCandidatePairId)
@@ -796,166 +730,20 @@ function publishProfile(session, to) {
   send(session, { type: "profile", to, name: session.name, ...status });
 }
 
-function updateChatComposer(enabled, waitingText) {
-  ui["chat-message"].disabled = !enabled;
-  ui["chat-form"].querySelector("button").disabled = !enabled;
-  ui["chat-message"].placeholder = enabled ? "Type a message" : waitingText;
-}
-
-const chatToggle = ui["toggle-chat"];
-let unread = 0;
-function updateUnread(count) {
-  unread = count;
-  const badge = ui["chat-unread"];
-  badge.hidden = !count;
-  badge.textContent = count ? (count > 99 ? "99+" : String(count)) : "";
-  chatToggle.setAttribute("aria-label", count ? "Chat, " + count + " unread messages" : "Chat");
-}
-function setChatOpen(open) {
-  ui.chat.hidden = !open;
-  chatToggle.setAttribute("aria-expanded", String(open));
-  if (open || !call) updateUnread(0);
-  if (open) {
-    syncChatResize();
-    const log = ui["chat-log"];
-    log.scrollTop = log.scrollHeight;
-  }
-}
-
-chatToggle.onclick = () => {
-  setChatOpen(ui.chat.hidden);
-  if (!ui.chat.hidden) ui["close-chat"].focus();
-};
-ui["close-chat"].onclick = () => {
-  setChatOpen(false);
-  chatToggle.focus();
-};
-ui.chat.addEventListener("keydown", event => {
-  if (event.key === "Escape") ui["close-chat"].click();
-});
-const chatResize = ui["chat-resize"];
-const chatWorkspace = ui.chat.closest(".workspace");
-const mobileChat = matchMedia("(max-width: 850px)");
-let chatDrag;
-
-function chatResizeLimits() {
-  if (mobileChat.matches) {
-    const max = Math.round((window.visualViewport?.height ?? innerHeight) * .94);
-    return [Math.min(220, max), max];
-  }
-  return [260, Math.min(720, Math.round(chatWorkspace.clientWidth * .62))];
-}
-
-function chatSize() {
-  return mobileChat.matches ? ui.chat.offsetHeight : ui.chat.closest("aside").offsetWidth;
-}
-
-function syncChatResize() {
-  if (ui.chat.hidden) return;
-  const [min, max] = chatResizeLimits();
-  chatResize.setAttribute("aria-orientation", mobileChat.matches ? "horizontal" : "vertical");
-  chatResize.setAttribute("aria-valuemin", min);
-  chatResize.setAttribute("aria-valuemax", max);
-  chatResize.setAttribute("aria-valuenow", chatSize());
-  chatResize.setAttribute("aria-valuetext", chatSize() + " pixels");
-}
-
-function resizeChat(size) {
-  const [min, max] = chatResizeLimits();
-  chatWorkspace.style.setProperty(mobileChat.matches ? "--chat-height" : "--chat-width",
-    Math.round(Math.max(min, Math.min(size, max))) + "px");
-  syncChatResize();
-}
-
-chatResize.onpointerdown = event => {
-  if (!event.isPrimary || event.button !== 0) return;
-  chatDrag = {
-    id: event.pointerId,
-    mobile: mobileChat.matches,
-    origin: mobileChat.matches ? event.clientY : event.clientX,
-    size: chatSize(),
-  };
-  chatResize.focus({ preventScroll: true });
-  chatResize.setPointerCapture(event.pointerId);
-};
-chatResize.onpointermove = event => {
-  if (chatDrag?.id !== event.pointerId || chatDrag.mobile !== mobileChat.matches) return;
-  resizeChat(chatDrag.size + chatDrag.origin - (chatDrag.mobile ? event.clientY : event.clientX));
-};
-chatResize.onlostpointercapture = () => { chatDrag = undefined; };
-chatResize.onkeydown = event => {
-  const [min, max] = chatResizeLimits();
-  const grow = mobileChat.matches ? "ArrowUp" : "ArrowLeft";
-  const shrink = mobileChat.matches ? "ArrowDown" : "ArrowRight";
-  let size;
-  if (event.key === grow) size = chatSize() + 24;
-  else if (event.key === shrink) size = chatSize() - 24;
-  else if (event.key === "Home") size = min;
-  else if (event.key === "End") size = max;
-  else return;
-  event.preventDefault();
-  resizeChat(size);
-};
-window.addEventListener("resize", syncChatResize);
-mobileChat.addEventListener("change", syncChatResize);
-
-const viewport = window.visualViewport;
-function updateChatViewport() {
-  if (!viewport) return;
-  ui.chat.style.setProperty("--chat-visible-height", viewport.height + "px");
-  ui.chat.style.setProperty("--chat-keyboard-offset",
-    Math.max(0, document.documentElement.clientHeight - viewport.height - viewport.offsetTop) + "px");
-  syncChatResize();
-}
-viewport?.addEventListener("resize", updateChatViewport);
-viewport?.addEventListener("scroll", updateChatViewport);
-updateChatViewport();
-
-const chatTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-function addChatMessage(name, message, own = false) {
-  const log = ui["chat-log"];
-  const row = document.createElement("div");
-  row.className = own ? "chat-row chat-row-own" : "chat-row";
-  const metadata = document.createElement("div");
-  metadata.className = "chat-meta";
-  const author = document.createElement("strong");
-  author.textContent = own ? "You" : name;
-  const now = new Date();
-  const time = document.createElement("time");
-  time.dateTime = now.toISOString();
-  time.textContent = chatTime.format(now);
-  metadata.append(author, time);
-  const bubble = document.createElement("p");
-  bubble.className = "chat-bubble";
-  bubble.textContent = message;
-  row.append(metadata, bubble);
-  log.append(row);
-  if (log.childElementCount > 200) log.firstElementChild.remove();
-  log.scrollTop = log.scrollHeight;
-}
-
-ui["chat-form"].onsubmit = event => {
-  event.preventDefault();
-  const input = ui["chat-message"];
-  const message = input.value.trim();
+const chat = createChat(ui, message => {
   const session = call;
-  if (!message || session?.socket?.readyState !== WebSocket.OPEN) return;
-  if (session.links.size) {
-    if (!send(session, { type: "chat", message })) return;
-  } else {
-    session.waitingMessages.push(message);
-    if (session.waitingMessages.length > 200) session.waitingMessages.shift();
-  }
-  addChatMessage(session.name, message, true);
-  input.value = "";
-};
+  if (!session?.admitted || session.reconnectUntil || session.socket?.readyState !== WebSocket.OPEN) return false;
+  if (session.links.size) return send(session, { type: "chat", message });
+  session.waitingMessages.push(message);
+  if (session.waitingMessages.length > 200) session.waitingMessages.shift();
+  return true;
+});
 
 const displayName = ui["display-name"];
 displayName.addEventListener("input", () => displayName.setCustomValidity(""));
 
 function showJoinRequest(session, id, name) {
-  if (!session.host || ui["join-requests"].querySelector('[data-id="' + id + '"]')) return;
+  if (!session.host || ui["join-requests"].querySelector('[data-id="' + CSS.escape(id) + '"]')) return;
   const row = document.createElement("div");
   row.className = "join-request";
   row.dataset.id = id;
@@ -980,6 +768,234 @@ function showJoinRequest(session, id, name) {
   ui["join-requests"].hidden = false;
 }
 
+const SIGNAL_RECONNECT_MS = 60_000;
+
+function reconnectSignaling(session) {
+  clearTimeout(session.timeout);
+  clearTimeout(session.reconnectTimer);
+  const socket = session.socket;
+  session.socket = undefined;
+  socket?.close(4000, "Retrying connection");
+  session.finishIceRequest?.();
+  if (!session.reconnectUntil) {
+    session.reconnectUntil = Date.now() + SIGNAL_RECONNECT_MS;
+    session.reconnectAttempts = 0;
+    diagnostic("signaling-reconnecting");
+    updateGallery(session);
+  }
+  const remaining = Math.max(0, session.reconnectUntil - Date.now());
+  const delay = Math.min(500 * 2 ** session.reconnectAttempts, 5000, remaining);
+  session.reconnectTimer = setTimeout(() => retrySignaling(session), delay);
+}
+
+function retrySignaling(session) {
+  clearTimeout(session.reconnectTimer);
+  session.reconnectTimer = undefined;
+  if (call !== session || !session.reconnectUntil || session.socket) return;
+  if (Date.now() >= session.reconnectUntil) {
+    end(session, "Couldn’t reconnect to the call service. Join again.");
+    return;
+  }
+  session.reconnectAttempts++;
+  try {
+    connectSignaling(session);
+  } catch {
+    reconnectSignaling(session);
+  }
+}
+
+function checkSignaling(session) {
+  if (call !== session || session.reconnectUntil || document.hidden) return;
+  if (session.lastProbeAt !== undefined) {
+    if (Date.now() - session.lastProbeAt < 20_000) return;
+    diagnostic("signaling-heartbeat-timeout");
+    reconnectSignaling(session);
+  } else if (send(session, { type: "ping" })) {
+    session.lastProbeAt = Date.now();
+  }
+}
+
+window.addEventListener("offline", () => {
+  const session = call;
+  if (session?.resumeToken && !session.reconnectUntil) reconnectSignaling(session);
+});
+
+window.addEventListener("online", () => {
+  const session = call;
+  if (!session?.admitted) return;
+  if (session.reconnectUntil) {
+    retrySignaling(session);
+    return;
+  }
+  if (session.resumeToken) {
+    session.lastProbeAt = undefined;
+    checkSignaling(session);
+  }
+  for (const link of session.links.values()) recoverPeer(link);
+  updateGallery(session);
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && call?.resumeToken && !call.reconnectUntil) {
+    call.lastProbeAt = undefined;
+    checkSignaling(call);
+  }
+});
+
+function connectSignaling(session) {
+  const url = new URL("/signal", location.href);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("room", room);
+  if (session.reconnectUntil) url.searchParams.set("resume", "1");
+  const socket = new WebSocket(url);
+  session.socket = socket;
+  socket.onopen = () => {
+    if (call !== session || session.socket !== socket) return;
+    diagnostic("signaling-open");
+    session.lastProbeAt = undefined;
+    if (session.reconnectUntil) {
+      send(session, { type: "resume", token: session.resumeToken });
+      return;
+    }
+    clearTimeout(session.timeout);
+    send(session, {
+      type: "hello", name: session.name, resume: true, ...(session.hostKey ? { hostKey: session.hostKey } : {}),
+    });
+    updateGallery(session);
+    controls(true);
+  };
+  socket.onmessage = event => {
+    if (call !== session || session.socket !== socket) return;
+    const message = readServerSignal(event.data);
+    if (!message) return;
+    session.lastProbeAt = undefined;
+    if (message.type === "resumed" && session.reconnectUntil) {
+      clearTimeout(session.timeout);
+      session.reconnectUntil = 0;
+      session.reconnectAttempts = 0;
+      session.host = message.host === true;
+      for (const id of session.links.keys()) removeParticipant(session, id);
+      ui["join-requests"].replaceChildren();
+      ui["join-requests"].hidden = true;
+      updateGallery(session);
+      publishProfile(session);
+      diagnostic("signaling-resumed");
+      return;
+    }
+    if (session.reconnectUntil) return;
+    if (message.type === "admitted") {
+      session.admitted = true;
+      session.turn = message.turn === true;
+      if (typeof message.resumeToken === "string" && !session.resumeToken) {
+        session.resumeToken = message.resumeToken;
+        session.heartbeat = setInterval(() => checkSignaling(session), 10_000);
+      }
+      ui.invite.hidden = false;
+      ui["watch-open"].hidden = false;
+      session.host = message.host === true;
+      if (session.host && session.hostKey) {
+        rememberHostKey(session.rememberHost ? session.hostKey : "");
+        ui["host-code"].value = "";
+        ui["host-entry"].hidden = true;
+        ui["host-toggle"].setAttribute("aria-expanded", "false");
+      }
+      updateGallery(session);
+      publishProfile(session);
+      return;
+    }
+    if (message.type === "ice-config") {
+      session.finishIceRequest?.(message);
+      return;
+    }
+    if (message.type === "watch-state") {
+      watch.receive(message.watch, message.seekBy, message.requestId);
+      return;
+    }
+    if (message.type === "host-auth-failed") {
+      rememberHostKey("");
+      ui["host-code"].value = "";
+      ui["host-entry"].hidden = false;
+      ui["host-toggle"].setAttribute("aria-expanded", "true");
+      end(session, "Host code not accepted. Try again.");
+      return;
+    }
+    if (message.type === "host-already-active") {
+      ui.status.textContent = "Another host is active. Waiting to join as a guest…";
+      return;
+    }
+    if (message.type === "host") {
+      session.host = true;
+      for (const link of session.links.values()) link.remove.hidden = false;
+      ui.status.textContent = "You are now the host.";
+      return;
+    }
+    if (message.type === "join-request") {
+      showJoinRequest(session, message.from, message.name ?? "Guest");
+      return;
+    }
+    if (message.type === "join-request-left") {
+      ui["join-requests"].querySelector('[data-id="' + CSS.escape(message.from) + '"]')?.remove();
+      ui["join-requests"].hidden = !ui["join-requests"].childElementCount;
+      return;
+    }
+    if (message.type === "participant-joined") {
+      if (message.replace === true) removeParticipant(session, message.from);
+      // Replayed joins reuse the current connection unless the room requests a replacement.
+      if (session.links.has(message.from)) return;
+      const link = addParticipant(session, message.from, message.offerer);
+      publishProfile(session, link.id);
+      for (const body of session.waitingMessages.splice(0)) {
+        send(session, { type: "chat", to: link.id, message: body });
+      }
+      if (link.offerer) processSignal(link, { type: "offer-now" });
+      return;
+    }
+    if (message.type === "participant-left") {
+      removeParticipant(session, message.from);
+      return;
+    }
+    const link = session.links.get(message.from);
+    if (!link) return;
+    if (message.type === "profile") {
+      link.name = message.name.slice(0, 40).trim() || "Guest";
+      link.label.textContent = link.name;
+      link.avatar.textContent = initials(link.name);
+      link.muted.hidden = message.muted !== true;
+      link.video.toggleAttribute("data-camera-off", message.cameraOff === true);
+      return;
+    }
+    if (message.type === "chat") {
+      chat.receive(link.name, message.message);
+      return;
+    }
+    processSignal(link, message);
+  };
+  socket.onclose = event => {
+    if (call !== session || session.socket !== socket) return;
+    diagnostic("signaling-closed", { code: event.code, clean: event.wasClean });
+    if (session.resumeToken && ![4004, 4005, 4006, 4007, 4008].includes(event.code)) {
+      reconnectSignaling(session);
+      return;
+    }
+    if (event.code === 4006) {
+      rememberHostKey("");
+      ui["host-code"].value = "";
+      ui["host-entry"].hidden = false;
+      ui["host-toggle"].setAttribute("aria-expanded", "true");
+    }
+    end(session, event.code === 4003 ? "This call already has four people."
+    : event.code === 4004 ? "The host removed you from the call."
+    : event.code === 4005 ? "The host declined your request."
+    : event.code === 4006 ? "Host code not accepted. Try again."
+    : event.code === 4007 ? "Your place in the call expired. Join again."
+    : event.code === 4008 ? "This call connection was replaced."
+    : "Call service connection closed. Join again.");
+  };
+  session.timeout = session.reconnectUntil
+    ? setTimeout(() => reconnectSignaling(session), Math.min(8000, Math.max(0, session.reconnectUntil - Date.now())))
+    : setTimeout(() => end(session, "Could not reach the call service."), 12000);
+}
+
 ui["join-form"].onsubmit = async event => {
   event.preventDefault();
   if (call || ui.join.disabled) return;
@@ -1002,6 +1018,7 @@ ui["join-form"].onsubmit = async event => {
   const session = {
     name,
     hostKey,
+    rememberHost,
     admitted: false,
     host: false,
     links: new Map(),
@@ -1043,123 +1060,7 @@ ui["join-form"].onsubmit = async event => {
     deviceMenus(true);
     videoControls(true);
     publishProfile(session);
-    const url = new URL("/signal", location.href);
-    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    url.searchParams.set("room", room);
-    const socket = new WebSocket(url);
-    session.socket = socket;
-    socket.onopen = () => {
-      diagnostic("signaling-open");
-      clearTimeout(session.timeout);
-      send(session, { type: "hello", name: session.name, ...(session.hostKey ? { hostKey: session.hostKey } : {}) });
-      updateGallery(session);
-      controls(true);
-    };
-    socket.onmessage = event => {
-      if (call !== session) return;
-      const message = JSON.parse(event.data);
-      if (message.type === "admitted") {
-        session.admitted = true;
-        session.turn = message.turn === true;
-        ui.invite.hidden = false;
-        ui["watch-open"].hidden = false;
-        session.host = message.host === true;
-        if (session.host && session.hostKey) {
-          rememberHostKey(rememberHost ? session.hostKey : "");
-          ui["host-code"].value = "";
-          ui["host-entry"].hidden = true;
-          ui["host-toggle"].setAttribute("aria-expanded", "false");
-        }
-        updateGallery(session);
-        publishProfile(session);
-        return;
-      }
-      if (message.type === "ice-config") {
-        session.finishIceRequest?.(message);
-        return;
-      }
-      if (message.type === "watch-state") {
-        watch.receive(message.watch, message.seekBy, message.requestId);
-        return;
-      }
-      if (message.type === "host-auth-failed") {
-        rememberHostKey("");
-        ui["host-code"].value = "";
-        ui["host-entry"].hidden = false;
-        ui["host-toggle"].setAttribute("aria-expanded", "true");
-        end(session, "Host code not accepted. Try again.");
-        return;
-      }
-      if (message.type === "host-already-active") {
-        ui.status.textContent = "Another host is active. Waiting to join as a guest…";
-        return;
-      }
-      if (message.type === "host") {
-        session.host = true;
-        for (const link of session.links.values()) link.remove.hidden = false;
-        ui.status.textContent = "You are now the host.";
-        return;
-      }
-      if (message.type === "join-request") {
-        if (typeof message.from === "string") showJoinRequest(session, message.from, typeof message.name === "string" ? message.name : "Guest");
-        return;
-      }
-      if (message.type === "join-request-left") {
-        ui["join-requests"].querySelector('[data-id="' + message.from + '"]')?.remove();
-        ui["join-requests"].hidden = !ui["join-requests"].childElementCount;
-        return;
-      }
-      if (message.type === "participant-joined") {
-        if (session.links.has(message.from)) return;
-        const link = addParticipant(session, message.from, message.offerer);
-        publishProfile(session, link.id);
-        for (const body of session.waitingMessages.splice(0)) {
-          send(session, { type: "chat", to: link.id, message: body });
-        }
-        if (link.offerer) processSignal(link, { type: "offer-now" });
-        return;
-      }
-      if (message.type === "participant-left") {
-        removeParticipant(session, message.from);
-        return;
-      }
-      const link = session.links.get(message.from);
-      if (!link) return;
-      if (message.type === "profile") {
-        if (typeof message.name === "string") {
-          link.name = message.name.slice(0, 40).trim() || "Guest";
-          link.label.textContent = link.name;
-          link.avatar.textContent = initials(link.name);
-          link.muted.hidden = message.muted !== true;
-          link.video.toggleAttribute("data-camera-off", message.cameraOff === true);
-        }
-        return;
-      }
-      if (message.type === "chat") {
-        const body = typeof message.message === "string" && message.message.slice(0, 1000).trim();
-        if (body) {
-          addChatMessage(link.name, body);
-          if (ui.chat.hidden) updateUnread(unread + 1);
-        }
-        return;
-      }
-      processSignal(link, message);
-    };
-    socket.onclose = event => {
-      diagnostic("signaling-closed", { code: event.code, clean: event.wasClean });
-      if (event.code === 4006) {
-        rememberHostKey("");
-        ui["host-code"].value = "";
-        ui["host-entry"].hidden = false;
-        ui["host-toggle"].setAttribute("aria-expanded", "true");
-      }
-      end(session, event.code === 4003 ? "This call already has four people."
-      : event.code === 4004 ? "The host removed you from the call."
-      : event.code === 4005 ? "The host declined your request."
-      : event.code === 4006 ? "Host code not accepted. Try again."
-      : "Call service connection closed. Join again.");
-    };
-    session.timeout = setTimeout(() => end(session, "Could not reach the call service."), 12000);
+    connectSignaling(session);
     session.stats = setInterval(() => stats(session), 1500);
   } catch {
     end(session, "Could not start the call. Try again.");
@@ -1303,6 +1204,7 @@ function exitGalleryFullscreen() {
   if (videoStage.hasAttribute("data-expanded")) {
     videoStage.removeAttribute("data-expanded");
     resetSelfPosition();
+    showCallBar();
     ui.fullscreen.focus();
   }
   if (document.fullscreenElement === videoStage) document.exitFullscreen().catch(() => {});
@@ -1352,6 +1254,7 @@ document.addEventListener("keydown", event => {
 videoStage.addEventListener("fullscreenchange", () => {
   if (!document.fullscreenElement) {
     resetSelfPosition();
+    showCallBar();
     ui.fullscreen.focus();
   }
 });

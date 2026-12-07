@@ -4,9 +4,14 @@ import worker, { Room } from "../worker.mjs";
 
 function createRoom(hostKey = "test-host-code", env = {}) {
   const sockets = [];
-  const room = new Room({ getWebSockets: () => sockets, acceptWebSocket: socket => sockets.push(socket) }, { HOST_KEY: hostKey, ...env });
-  function connect(id, attach = true) {
-    let attachment = id ? { id, approved: false, host: false, name: "Guest" } : undefined;
+  const data = new Map();
+  const storage = {
+    kv: { get: key => structuredClone(data.get(key)), put: (key, value) => data.set(key, structuredClone(value)) },
+    async setAlarm(at) { this.alarmAt = at; },
+  };
+  const room = new Room({ storage, getWebSockets: () => sockets, acceptWebSocket: socket => sockets.push(socket) }, { HOST_KEY: hostKey, ...env });
+  function connect(id, attach = true, resumeOnly = false) {
+    let attachment = id ? { id, approved: false, host: false, name: "Guest", resumeOnly } : undefined;
     const socket = {
       readyState: 1,
       messages: [],
@@ -16,15 +21,96 @@ function createRoom(hostKey = "test-host-code", env = {}) {
       close(code) {
         this.code = code;
         this.readyState = 3;
-        room.webSocketClose(this);
+        return room.webSocketClose(this);
       },
       receive(message) { return room.webSocketMessage(this, JSON.stringify(message)); },
     };
     if (attach) sockets.push(socket);
     return socket;
   }
-  return { connect, room };
+  return { connect, room, storage };
 }
+
+test("rejoins a disconnected host without clearing the video or bypassing admission", async () => {
+  const { connect } = createRoom();
+  const host = connect("host");
+  const guest = connect("guest");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code", resume: true });
+  const { resumeToken } = host.messages[0];
+  guest.receive({ type: "hello", name: "Guest" });
+  host.receive({ type: "admit", to: "guest" });
+  host.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
+  const { id } = guest.messages.at(-1).watch;
+  await host.close(1006);
+  assert.equal(guest.messages.at(-1).watch.id, id);
+
+  guest.receive({ type: "watch-command", action: "play", id });
+  assert.equal(guest.messages.at(-1).watch.playing, true);
+  const pending = connect("pending");
+  pending.receive({ type: "hello", name: "Pending", hostKey: "test-host-code" });
+  assert.equal(pending.messages[0].type, "host-already-active");
+
+  const rejected = connect("wrong", true, true);
+  rejected.receive({ type: "hello", name: "Intruder", hostKey: "test-host-code" });
+  assert.deepEqual(rejected.messages, []);
+  rejected.receive({ type: "resume", token: crypto.randomUUID() });
+  assert.equal(rejected.code, 4007);
+
+  const resumed = connect("new", true, true);
+  resumed.receive({ type: "resume", token: resumeToken });
+  assert.equal(resumed.deserializeAttachment().id, "host");
+  assert.deepEqual(resumed.messages.slice(0, 3), [
+    { type: "resumed", host: true },
+    { type: "participant-joined", from: "guest" },
+    { type: "join-request", from: "pending", name: "Pending" },
+  ]);
+  assert.equal(resumed.messages.at(-1).watch.id, id);
+  assert.equal(resumed.messages.at(-1).watch.playing, true);
+  assert.deepEqual(guest.messages.at(-1), { type: "participant-joined", from: "host", offerer: true, replace: true });
+  resumed.receive({ type: "chat", message: "Back online" });
+  assert.deepEqual(guest.messages.at(-1), { type: "chat", message: "Back online", from: "host" });
+  resumed.receive({ type: "leave" });
+  assert.deepEqual(guest.messages.at(-1), { type: "watch-state", watch: null });
+  const departed = connect("departed", true, true);
+  departed.receive({ type: "resume", token: resumeToken });
+  assert.equal(departed.code, 4007);
+});
+
+test("releases expired sessions and rejects a removed guest's reconnect token", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { connect, room, storage } = createRoom();
+  const host = connect("host");
+  const guest = connect("guest");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code", resume: true });
+  guest.receive({ type: "hello", name: "Guest", resume: true });
+  host.receive({ type: "admit", to: "guest" });
+  const { resumeToken } = guest.messages[0];
+  const reconnected = connect("reconnected", true, true);
+  reconnected.receive({ type: "resume", token: resumeToken });
+  assert.equal(guest.code, 4008);
+  assert.equal(reconnected.deserializeAttachment().id, "guest");
+  await reconnected.close(1006);
+  host.receive({ type: "remove", to: "guest" });
+  assert.deepEqual(host.messages.at(-1), { type: "participant-left", from: "guest" });
+  const removed = connect("removed", true, true);
+  removed.receive({ type: "resume", token: resumeToken });
+  assert.equal(removed.code, 4007);
+
+  const other = connect("other");
+  other.receive({ type: "hello", name: "Other" });
+  host.receive({ type: "admit", to: "other" });
+  await host.close(1006);
+  assert.equal(storage.alarmAt, 91_000);
+  t.mock.timers.tick(90_001);
+  await room.alarm();
+  assert.deepEqual(other.messages.slice(-2), [
+    { type: "participant-left", from: "host" },
+    { type: "watch-state", watch: null },
+  ]);
+  const expired = connect("expired", true, true);
+  expired.receive({ type: "resume", token: host.messages[0].resumeToken });
+  assert.equal(expired.code, 4007);
+});
 
 test("only same-origin WebSocket requests for valid rooms reach the binding", async () => {
   const url = "https://call.example/signal?room=" + "a".repeat(48);
@@ -115,6 +201,54 @@ test("shared playback reaches late arrivals and honors playback transitions", ()
   assert.equal(guest.messages.at(-1).watch.playing, true);
   host.receive({ type: "watch-command", action: "stop", id: watch.id });
   assert.equal(guest.messages.at(-1).watch, null);
+});
+
+test("malformed signaling and unauthorized controls leave the room and playback intact", () => {
+  const { connect } = createRoom();
+  const host = connect("host");
+  const guest = connect("guest");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  guest.receive({ type: "hello", name: "Guest" });
+  host.receive({ type: "admit", to: "guest" });
+  host.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
+  const { watch } = guest.messages.at(-1);
+  host.messages.length = guest.messages.length = 0;
+  for (const message of [
+    [],
+    { type: "watch-command", action: "share", videoId: "invalid" },
+    { type: "watch-command", action: "seek", id: watch.id, position: "120" },
+    { type: "watch-command", action: "rate", id: watch.id, rate: 3 },
+    { type: "watch-command", action: "ended", id: watch.id, revision: [] },
+    { type: "remove", to: "host" },
+    { type: "admit", to: {} },
+    { type: "chat", to: [], message: "Invalid destination" },
+    { to: "host", candidate: { candidate: "candidate:test", sdpMLineIndex: "0" } },
+  ]) guest.receive(message);
+
+  assert.deepEqual(host.messages, []);
+  assert.deepEqual(guest.messages, []);
+  guest.receive({ type: "watch-sync", requestId: 16 });
+  assert.deepEqual(guest.messages.at(-1), { type: "watch-state", watch, requestId: 16 });
+  guest.receive({ type: "chat", message: "Still here" });
+  assert.deepEqual(host.messages.at(-1), { type: "chat", from: "guest", message: "Still here" });
+});
+
+test("shared speed changes preserve the current position and advance at the new rate", context => {
+  context.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { connect } = createRoom();
+  const host = connect("host");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  host.receive({ type: "watch-command", action: "share", videoId: "M7lc1UVf-VE" });
+  const { id } = host.messages.at(-1).watch;
+  host.receive({ type: "watch-command", action: "play", id });
+  context.mock.timers.tick(1000);
+  host.receive({ type: "watch-command", action: "rate", id, rate: 1.5 });
+  assert.equal(host.messages.at(-1).watch.position, 1);
+  assert.equal(host.messages.at(-1).watch.rate, 1.5);
+  host.receive({ type: "watch-command", action: "rate", id, rate: -1 });
+  context.mock.timers.tick(2000);
+  host.receive({ type: "watch-command", action: "pause", id });
+  assert.equal(host.messages.at(-1).watch.position, 4);
 });
 
 test("the host sees only guests who requested admission, and a full room answers pending requests", () => {

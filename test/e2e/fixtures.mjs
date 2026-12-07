@@ -99,6 +99,7 @@ export async function mockYouTube(page, { fail = false, stall = false } = {}) {
         Player: class {
           position = 0;
           state = 2;
+          rate = 1;
 
           constructor(frame, { events }) {
             this.events = events;
@@ -109,6 +110,9 @@ export async function mockYouTube(page, { fail = false, stall = false } = {}) {
           getDuration() { return 120; }
           getCurrentTime() { return this.position; }
           getPlayerState() { return this.state; }
+          getAvailablePlaybackRates() { return [0.5, 1, 1.5, 2]; }
+          getPlaybackRate() { return this.rate; }
+          setPlaybackRate(rate) { this.rate = rate; }
           seekTo(position) { this.position = position; }
           setVolume(volume) { this.volume = volume; }
           mute() { this.muted = true; }

@@ -40,6 +40,8 @@ The room is capped at four participants because each browser sends a copy of its
 
 Run `npm test` for the fast tests of host authentication, guest admission, capacity, signaling, shared playback state, and YouTube URL parsing.
 
+Run `npm run lint` to check for undefined names, unused variables, and accidental switch fallthrough.
+
 Install the test browser once after `npm ci`, then use `npm run verify` after changes:
 
 ```sh
@@ -50,6 +52,10 @@ npm run verify
 The full check runs syntax checks, unit tests, Playwright, and a Wrangler deployment dry run. It requires at least 90% line, branch, function, and statement coverage in each application JavaScript module. The browser tests start an isolated local Worker on port 8790 and cover device preview, mobile layout, host authentication, guest admission, WebRTC video, chat, hang-up, and shared playback controls. They use simulated camera and microphone input and a stubbed YouTube player, so they run without real devices, a Cloudflare account, or live YouTube playback. GitHub Actions runs the same checks.
 
 Run `npm run test:coverage` for the combined V8 coverage report without the build. Open `coverage/index.html` to inspect uncovered code. Use `npm run test:e2e -- --headed` to watch the browser tests. Playwright writes screenshots and traces for failed tests to `test-results/`.
+
+## Dependency updates
+
+Use `npm outdated --depth=0` to review direct dependencies. Update related packages in a dedicated change, review both `package.json` and `package-lock.json`, then run `npm ci`, `npm run lint`, and `npm run verify`. If Playwright changes, install its matching Chromium build with `npx playwright install chromium` before verification.
 
 ## Deploy
 

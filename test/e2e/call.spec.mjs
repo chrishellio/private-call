@@ -45,6 +45,26 @@ test("copies an invite, admits a guest, exchanges video and chat, and keeps the 
   await expect(callStatus(guest)).toHaveText("The host declined your request.");
 });
 
+test("broadcasts group chat and keeps the remaining call active when a guest leaves", async ({ peers: { host, guest } }) => {
+  const third = await guest.context().newPage();
+  await connectPeers(host, guest);
+  await requestAdmission(third, host.url());
+  await host.getByRole("button", { name: "Allow", exact: true }).click();
+  for (const page of [host, guest, third]) {
+    await expect(callStatus(page)).toHaveText("3 people in the call");
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+  }
+  await guest.getByRole("textbox", { name: "Message", exact: true }).fill("Hello, everyone");
+  await guest.getByRole("button", { name: "Send message" }).click();
+  await expect(host.getByRole("log")).toContainText("Hello, everyone");
+  await expect(third.getByRole("log")).toContainText("Hello, everyone");
+  await third.getByRole("button", { name: "Hang up" }).click();
+  for (const page of [host, guest]) {
+    await expect(callStatus(page)).toHaveText("2 people in the call");
+    await expect(page.getByRole("log")).toContainText("Hello, everyone");
+  }
+});
+
 test("supports queued messages, unread chat, keyboard and pointer resizing, and host removal", async ({ peers: { host, guest } }) => {
   await startCall(host);
   await expect(callStatus(host)).toHaveText("Waiting for participants…");
@@ -94,6 +114,9 @@ test("handles a full room, duplicate host, unwanted signaling events, and clipbo
   await expect(callStatus(guest)).toContainText("Another host is active");
   await guestSignal.close(4003);
   await expect(callStatus(guest)).toHaveText("This call already has four people.");
+  await requestAdmission(guest, host.url());
+  await guestSignal.close(4006);
+  await expect(callStatus(guest)).toHaveText("Host code not accepted. Try again.");
 
   hostSignal.send({ type: "join-request", name: "No ID" });
   hostSignal.send({ type: "join-request", from: "pending" });
@@ -108,7 +131,58 @@ test("handles a full room, duplicate host, unwanted signaling events, and clipbo
   await expect(callStatus(host)).toHaveText("Call service connection closed. Join again.");
 });
 
-test("reports connection statistics, attempts ICE recovery and removes a peer after timeout", async ({ peers: { host, guest } }) => {
+test("detects an unresponsive signaling socket and stops retrying after one minute", async ({ peers: { host } }) => {
+  await host.clock.install();
+  await host.addInitScript(() => Object.defineProperty(document, "hidden", { configurable: true, value: false }));
+  const signal = await mockSignaling(host, false);
+  await startCall(host);
+  await expect.poll(() => signal.sent.some(message => message.type === "hello")).toBe(true);
+  signal.send({ type: "admitted", host: true, resumeToken: "test-resume-token" });
+  await expect(callStatus(host)).toHaveText("Waiting for participants…");
+  await host.clock.fastForward(10_000);
+  await expect.poll(() => signal.sent.some(message => message.type === "ping")).toBe(true);
+  await host.clock.fastForward(10_000);
+  await expect(callStatus(host)).toHaveText("Waiting for participants…");
+  await host.clock.fastForward(10_000);
+  await expect(callStatus(host)).toContainText("Call connection interrupted");
+  await host.clock.runFor(550);
+  await expect.poll(() => signal.sent.some(message => message.type === "resume")).toBe(true);
+  await host.clock.fastForward(60_000);
+  await expect(callStatus(host)).toHaveText("Couldn’t reconnect to the call service. Join again.");
+});
+
+test("retries promptly when connectivity returns and stops if the room reservation expired", async ({ peers: { host } }) => {
+  await host.clock.install();
+  const signal = await mockSignaling(host, false);
+  await startCall(host);
+  await expect.poll(() => signal.sent.some(message => message.type === "hello")).toBe(true);
+  signal.send({ type: "admitted", host: true, resumeToken: "test-resume-token" });
+  await expect(callStatus(host)).toHaveText("Waiting for participants…");
+  await host.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+  });
+  await expect.poll(() => signal.sent.filter(message => message.type === "ping").length).toBe(2);
+  await host.clock.pauseAt(new Date(await host.evaluate(() => Date.now() + 2000)));
+  await host.evaluate(() => {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("offline"));
+  });
+  await expect(callStatus(host)).toContainText("Call connection interrupted");
+  await host.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => signal.sent.filter(message => message.type === "resume").length).toBe(1);
+  signal.send({ type: "participant-joined", from: "peer-before-resume" });
+  await host.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(host.locator(".participant-remote")).toHaveCount(0);
+  expect(signal.sent.filter(message => message.type === "resume")).toHaveLength(1);
+  await signal.close(4007);
+  await expect(callStatus(host)).toHaveText("Your place in the call expired. Join again.");
+  await host.clock.fastForward(10_000);
+  expect(signal.sent.filter(message => message.type === "resume")).toHaveLength(1);
+});
+
+test("reports connection statistics, attempts ICE recovery and keeps chat after a media timeout", async ({ peers: { host, guest } }) => {
   await host.clock.install();
   await guest.clock.install();
   await connectPeers(host, guest);
@@ -133,8 +207,12 @@ test("reports connection statistics, attempts ICE recovery and removes a peer af
   await changePeerState(guest, "disconnected");
   await guest.clock.runFor(2100);
   await host.clock.fastForward(31000);
-  await expect(host.locator(".participant-remote")).toHaveCount(0);
-  await expect(callStatus(host)).toHaveText("Waiting for participants…");
+  await expect(host.locator(".participant-remote")).toHaveCount(1);
+  await expect(callStatus(host)).toHaveText("A participant’s video connection is unavailable.");
+  for (const page of [host, guest]) await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await guest.getByRole("textbox", { name: "Message", exact: true }).fill("Chat still works");
+  await guest.getByRole("button", { name: "Send message" }).click();
+  await expect(host.getByRole("log")).toContainText("Chat still works");
 });
 
 test("bounds queued chat and unread badges, ignores peer replays, and reports bad negotiation", async ({ peers: { host } }) => {
