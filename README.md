@@ -62,16 +62,25 @@ Use `npm outdated --depth=0` to review direct dependencies. Update related packa
 For a live instance, sign in with `npx wrangler login`, select your Cloudflare account if prompted, configure the secret with `npx wrangler secret put HOST_KEY`, and run `npm run deploy`. Use a separate, randomly generated code for the deployed instance.
 
 
-### Enable TURN fallback
+### Recover dropped calls
 
-Create a TURN key under **Realtime → TURN Server** in the Cloudflare dashboard. Use the key ID and the secret shown at creation. Store both on the Worker and deploy:
+The app automatically tries an ICE restart if the media connection drops and can resume the signaling session after a brief interruption. With no relay configured, it uses direct WebRTC and STUN. If the participants' networks block all direct routes, the call needs a reachable TURN relay.
 
-```sh
-npx wrangler secret put TURN_KEY_ID
-npx wrangler secret put TURN_KEY_API_TOKEN
-npm run deploy
-```
+### Use a self-hosted TURN relay
 
-For local testing with a real relay, set those same values in `.dev.vars`. The app uses direct WebRTC and STUN when TURN is unconfigured or credential retrieval fails.
+[coturn](https://github.com/coturn/coturn) is free, open-source TURN server software. You can run it on a server you already operate and avoid a managed TURN service fee. The server still needs a public endpoint and enough bandwidth, which your host or internet provider may charge for.
 
-The Worker issues one-hour Cloudflare TURN credentials only to admitted sockets and sends them back on that socket. The browser requests fresh credentials before a new negotiation or ICE restart when the current ones are nearing expiration. WebRTC can still pick a direct connection when available. [Cloudflare TURN setup](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
+1. Follow the [coturn configuration guide](https://github.com/coturn/coturn/blob/master/README.turnserver) to set up a publicly reachable relay. Configure its listening and relay ports, set a realm, and use `use-auth-secret` with a random `static-auth-secret`. For clients on restrictive networks, configure TURN over TLS with a valid certificate and expose it on TCP port 443 if available.
+2. Run the following in the project directory. For `TURN_URLS`, enter a comma-separated list such as `turn:turn.example.com:3478?transport=udp,turns:turn.example.com:443?transport=tcp`, using only endpoints configured on your relay. For `TURN_SHARED_SECRET`, enter the same value as coturn's `static-auth-secret`.
+
+   ```sh
+   npx wrangler secret put TURN_URLS
+   npx wrangler secret put TURN_SHARED_SECRET
+   npm run deploy
+   ```
+
+3. Start a new call across different networks. In Chromium, open `chrome://webrtc-internals` before joining and inspect the selected ICE candidate pair. A candidate of type `relay` confirms the call is using TURN. A direct connection can still win when it is available.
+
+For local testing, add the same settings to `.dev.vars`. The Worker signs one-hour relay credentials for admitted participants. The shared secret stays on the server.
+
+Existing deployments using `TURN_KEY_ID` and `TURN_KEY_API_TOKEN` can still use Cloudflare Realtime TURN. Self-hosted settings take precedence when both are configured. Cloudflare's managed option can incur usage charges. [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)

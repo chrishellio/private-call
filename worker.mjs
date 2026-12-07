@@ -176,7 +176,7 @@ export class Room {
   }
 
   admit(socket, host) {
-    const turn = Boolean(this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN);
+    const turn = Boolean(this.turnUrls().length || (this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN));
     const attachment = socket.deserializeAttachment();
     const resumeToken = attachment.canResume ? crypto.randomUUID() : undefined;
     if (resumeToken) socket.serializeAttachment({ ...attachment, resumeToken });
@@ -223,25 +223,42 @@ export class Room {
     this.sendWatch(socket, (this.host()?.deserializeAttachment() ?? this.suspended().find(peer => peer.host))?.watch);
   }
 
+  turnUrls() {
+    if (!this.env.TURN_SHARED_SECRET) return [];
+    return (this.env.TURN_URLS ?? "").split(",").map(url => url.trim()).filter(url => /^turns?:[^\s]+$/i.test(url));
+  }
+
   async sendIceConfig(socket, attachment) {
     const { TURN_KEY_ID, TURN_KEY_API_TOKEN } = this.env;
-    if (!TURN_KEY_ID || !TURN_KEY_API_TOKEN) return;
+    const urls = this.turnUrls();
+    if (!urls.length && (!TURN_KEY_ID || !TURN_KEY_API_TOKEN)) return;
     const now = Date.now();
     if (now - (attachment.turnRequestedAt ?? 0) < TURN_REQUEST_INTERVAL) return;
     socket.serializeAttachment({ ...attachment, turnRequestedAt: now });
 
     let iceServers = [];
     try {
-      const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(TURN_KEY_ID)}/credentials/generate-ice-servers`;
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ ttl: TURN_TTL_SECONDS }),
-        signal: AbortSignal.timeout(3000),
-      });
-      if (response.ok) {
-        const payload = await response.json();
-        if (Array.isArray(payload.iceServers)) iceServers = payload.iceServers;
+      if (urls.length) {
+        const username = `${Math.floor(now / 1000) + TURN_TTL_SECONDS}:${attachment.id}`;
+        const encoder = new TextEncoder();
+        const key = await crypto.subtle.importKey(
+          "raw", encoder.encode(this.env.TURN_SHARED_SECRET), { name: "HMAC", hash: "SHA-1" }, false, ["sign"],
+        );
+        const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(username));
+        const credential = btoa(String.fromCharCode(...new Uint8Array(signature)));
+        iceServers = [{ urls, username, credential }];
+      } else {
+        const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(TURN_KEY_ID)}/credentials/generate-ice-servers`;
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ ttl: TURN_TTL_SECONDS }),
+          signal: AbortSignal.timeout(3000),
+        });
+        if (response.ok) {
+          const payload = await response.json();
+          if (Array.isArray(payload.iceServers)) iceServers = payload.iceServers;
+        }
       }
     } catch {
       // The client can still attempt a direct connection.

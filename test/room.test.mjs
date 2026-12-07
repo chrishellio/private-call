@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import test from "node:test";
 import worker, { Room } from "../worker.mjs";
 
@@ -375,6 +376,26 @@ test("issues short-lived TURN credentials only to admitted sockets and throttles
   assert.deepEqual(guest.messages.at(-1), { type: "ice-config", iceServers, ttl: 3600 });
   assert.equal(host.messages.some(message => message.type === "ice-config"), false);
   assert.doesNotMatch(JSON.stringify(guest.messages), /server-only/);
+});
+
+test("signs short-lived coturn credentials locally for admitted participants", async () => {
+  const { connect } = createRoom("test-host-code", {
+    TURN_URLS: "turn:relay.example:3478?transport=udp, turns:relay.example:443?transport=tcp",
+    TURN_SHARED_SECRET: "server-only",
+  });
+  const host = connect("host");
+  host.receive({ type: "hello", name: "Host", hostKey: "test-host-code" });
+  assert.equal(host.messages[0].turn, true);
+  const start = Math.floor(Date.now() / 1000);
+  await host.receive({ type: "ice-config" });
+  const { type, ttl, iceServers: [relay] } = host.messages.at(-1);
+  assert.equal(type, "ice-config");
+  assert.equal(ttl, 3600);
+  assert.deepEqual(relay.urls, ["turn:relay.example:3478?transport=udp", "turns:relay.example:443?transport=tcp"]);
+  const [expires, id] = relay.username.split(":");
+  assert.equal(id, host.deserializeAttachment().id);
+  assert.ok(Number(expires) >= start + ttl && Number(expires) <= Math.floor(Date.now() / 1000) + ttl);
+  assert.equal(relay.credential, createHmac("sha1", "server-only").update(relay.username).digest("base64"));
 });
 
 test("falls back to direct ICE when TURN is disabled, broken or unavailable", async t => {
